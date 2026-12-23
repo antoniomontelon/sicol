@@ -1,0 +1,143 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    // ===== Quién es quién =====
+    // Mismos correos que ADMINS en config.js: son el administrador general fijo.
+    function bossEmail() {
+      return request.auth != null && request.auth.token.email != null
+        && request.auth.token.email.lower() in ["admin@ejemplo.com"];
+    }
+    function perfil() { return get(/databases/$(db)/documents/usuarios/$(request.auth.uid)).data; }
+    function aprobado() {
+      return request.auth != null && (bossEmail() ||
+        (exists(/databases/$(db)/documents/usuarios/$(request.auth.uid)) && perfil().aprobado == true));
+    }
+    function general() { return bossEmail() || (aprobado() && perfil().r == 'general'); }
+    function admin()   { return general() || (aprobado() && perfil().r == 'admin'); }
+
+    // ===== Candados comunes =====
+    function d() { return request.resource.data; }
+    // Firmado por quien está conectado y con la hora real del servidor (no la del teléfono)
+    function firmado() {
+      return d().updatedBy == request.auth.uid
+        && d().updatedAt is int
+        && d().updatedAt > request.time.toMillis() - 600000
+        && d().updatedAt < request.time.toMillis() + 600000;
+    }
+    // Todo cambio deja su renglón en el historial, en la misma operación
+    function conHistorial(hcol, id) {
+      return d().hid is string
+        && getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data.ref == id
+        && getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data.by == request.auth.uid
+        && getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data.at == d().updatedAt;
+    }
+    function ok(id) { return firmado() && conHistorial('hist', id); }
+    // Al crear, nadie puede ponerle el nombre de otro
+    function creadoPorMi() { return d().createdBy == request.auth.uid; }
+    function sinCambiar(k) { return !d().diff(resource.data).affectedKeys().hasAny(k); }
+    function sinMontos() {
+      return d().get('costo', '') == '' && d().get('anticipo', '') == '' && d().get('finiquito', '') == '';
+    }
+
+    // ===== Usuarios: solo el administrador general aprueba y da roles =====
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || aprobado());
+      // Nadie se registra solo: el dueño crea su perfil y él da de alta a los demás.
+      allow create: if (request.auth != null && request.auth.uid == uid && bossEmail())
+        || (general() && d().r in ['admin', 'operativo'] && d().aprobado == true);
+      // Altas, bajas y credenciales: solo el administrador general (no puede crear otro general).
+      allow update: if (general() && request.auth.uid != uid && d().r in ['admin', 'operativo'])
+        || (bossEmail() && request.auth.uid == uid)
+        || (request.auth != null && request.auth.uid == uid && sinCambiar(['aprobado', 'r', 'email', 'slot']));
+      allow delete: if false;
+    }
+
+    // ===== Agenda =====
+    // El técnico solo puede leer citas de 7 días atrás a 14 adelante: no puede bajar la lista de clientes.
+    function enVentana(x) {
+      return x.fms >= request.time.toMillis() - 8 * 86400000
+        && x.fms <= request.time.toMillis() + 15 * 86400000;
+    }
+    match /citas/{id} {
+      allow read: if admin() || (aprobado() && enVentana(resource.data));
+      allow create: if aprobado() && ok(id) && creadoPorMi() && (admin() || sinMontos());
+      allow update: if aprobado() && ok(id) && sinCambiar(['createdBy', 'createdAt'])
+        && (admin() || (sinCambiar(['costo', 'anticipo', 'finiquito', 'telefono', 'cliente'])
+                        && enVentana(resource.data)));
+      allow delete: if general();
+    }
+    // ===== Cotizaciones / ventas: una venta cerrada solo la toca el general =====
+    match /cots/{id} {
+      allow read: if admin();
+      allow create: if admin() && ok(id) && creadoPorMi() && d().get('estado', '') != 'Cerrada';
+      allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt'])
+        && (general() || resource.data.get('estado', '') != 'Cerrada');
+      allow delete: if general();
+    }
+    // ===== Stock: se registra, pero ya guardado solo lo corrige el general =====
+    match /stock/{id} {
+      allow read: if aprobado();
+      // Entradas (compras y sobrantes): solo el general. Salidas: cualquiera del equipo.
+      allow create: if aprobado() && ok(id) && creadoPorMi() && d().cant is number && d().cant > 0
+        && (d().tipo == 'salida' || general());
+      allow update: if general() && ok(id);
+      allow delete: if general();
+    }
+    match /cfe/{id} {
+      allow read: if admin();
+      allow create: if admin() && ok(id) && creadoPorMi();
+      allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt']);
+      allow delete: if general();
+    }
+    match /equipos/{id} {
+      allow read: if admin();
+      allow create: if admin() && ok(id) && creadoPorMi();
+      allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt']);
+      allow delete: if general();
+    }
+    // ===== Precios: solo el general =====
+    match /prods/{id} {
+      allow read: if aprobado();
+      allow create, update: if general() && ok(id);
+      allow delete: if general();
+    }
+    // ===== Dinero =====
+    // Oficina: registra y ve ingresos y egresos (la utilidad solo se muestra al general).
+    // Técnico: solo carga sus propios gastos y solo ve los suyos.
+    // Corregir o borrar dinero ya guardado: solo el general.
+    match /movs/{id} {
+      allow read: if admin() || (aprobado() && resource.data.createdBy == request.auth.uid);
+      allow create: if (admin() || (aprobado() && d().tipo == 'egreso')) && firmado() && conHistorial('histA', id) && creadoPorMi()
+        && d().monto is number && d().monto > 0;
+      allow update: if general() && firmado() && conHistorial('histA', id);
+      allow delete: if general();
+    }
+    // ===== Fotos: nadie las borra salvo el general =====
+    match /fotos/{id} {
+      allow read: if aprobado();
+      allow create: if aprobado() && d().by == request.auth.uid
+        && d().src is string && d().src.size() < 900000;
+      allow update, delete: if false;
+    }
+    // ===== Historial y alertas: nadie los puede editar ni borrar =====
+    match /hist/{id} {
+      allow read: if admin();
+      allow create: if aprobado() && d().by == request.auth.uid && !exists(/databases/$(db)/documents/hist/$(id));
+    }
+    match /histA/{id} {
+      allow read: if general();
+      allow create: if aprobado() && d().by == request.auth.uid;
+    }
+    match /alertas/{id} {
+      allow read: if admin();
+      allow create: if aprobado() && d().by == request.auth.uid && d().visto == false;
+      // el general solo puede marcarla como revisada; el texto no cambia
+      allow update: if general() && sinCambiar(['tipo', 'txt', 'by', 'at', 'ref', 'col']);
+    }
+    match /accesos/{id} {
+      allow read: if general() || (request.auth != null && resource.data.by == request.auth.uid);
+      allow create: if request.auth != null && d().by == request.auth.uid;
+    }
+  }
+}
