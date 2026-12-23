@@ -5,8 +5,10 @@ service cloud.firestore {
     // ===== Quién es quién =====
     // Mismos correos que ADMINS en config.js: son el administrador general fijo.
     function bossEmail() {
+      // Debe tener el correo confirmado: nadie puede registrarse antes con este correo y quedarse con el control.
       return request.auth != null && request.auth.token.email != null
-        && request.auth.token.email.lower() in ["admin@ejemplo.com"];
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in ["hayjale64@gmail.com"];
     }
     function perfil() { return get(/databases/$(db)/documents/usuarios/$(request.auth.uid)).data; }
     function aprobado() {

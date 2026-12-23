@@ -1,6 +1,6 @@
 import {firebaseConfig,ADMINS,DOMINIO} from './config.js';
 import {initializeApp} from './vendor/firebase-app.js';
-import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,sendPasswordResetEmail,updateProfile} from './vendor/firebase-auth.js';
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,sendPasswordResetEmail,updateProfile,sendEmailVerification,reload} from './vendor/firebase-auth.js';
 import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,onSnapshot,query,orderBy,limit,where,writeBatch,serverTimestamp,terminate,clearIndexedDbPersistence,connectFirestoreEmulator} from './vendor/firebase-firestore.js';
 import {connectAuthEmulator} from './vendor/firebase-auth.js';
 {
@@ -626,7 +626,7 @@ $('zdlg').addEventListener('keydown',e=>{if(e.key==='ArrowLeft')$('zPrev').click
 $('zWrap').addEventListener('wheel',e=>{if(e.ctrlKey){e.preventDefault();zSet(zZ+(e.deltaY<0?0.25:-0.25))}},{passive:false});
 
 /* ---------- cuentas y arranque ---------- */
-const sv=id=>{for(const x of['vLogin','vWait','vApp'])$(x).hidden=x!==id};
+const sv=id=>{for(const x of['vLogin','vWait','vApp','vVerify'])$(x).hidden=x!==id};
 let unsubs=[];const stopAll=()=>{unsubs.forEach(f=>f());unsubs=[]};
 const isAdminEmail=e=>ADMINS.map(x=>x.toLowerCase()).includes((e||'').toLowerCase());
 let started=false,booted=false;
@@ -661,6 +661,8 @@ async function logAccess(u){try{const id=uid(),r=doc(fs,'accesos',id);const t0=_
   const x=await getDocFromServer(r);const srv=x.data()?.at?.toMillis?.();if(srv)skew=srv-Math.round((t0+_now())/2);
   const h=new Date(Date.now()).getHours();if(!isGen()&&(h<7||h>=21))alerta('horario',`${nm(me)} entró al sistema a las ${new Date(Date.now()).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'})}, fuera del horario de trabajo.`)}catch(e){console.error('acceso',e)}}
 async function gate(){const u=auth.currentUser;if(!u){stopAll();me=null;sv('vLogin');return}
+  /* el administrador general debe confirmar su correo: así nadie puede registrarse antes con ese correo y quedarse con el control */
+  if(isAdminEmail(u.email)&&!u.emailVerified){stopAll();sv('vVerify');$('vMail').textContent=u.email;return}
   me=u.uid;const ref=doc(fs,'usuarios',u.uid);let snap;
   try{snap=await getDoc(ref)}catch(e){console.error(e);snap=null}
   let d=snap&&snap.exists()?snap.data():null;const boss=isAdminEmail(u.email);
@@ -684,10 +686,12 @@ let signup=false;
 $('lMode').onclick=()=>{signup=!signup;$('lName').parentElement.hidden=!signup;$('lGo').textContent=signup?'Crear cuenta del dueño':'Entrar';$('lMode').textContent=signup?'Ya tengo cuenta':'Primera vez del administrador general';$('lErr').textContent='';$('lUserL').firstChild.textContent=signup?'Correo del administrador general':'Usuario o correo'};
 $('lForm').onsubmit=async e=>{e.preventDefault();$('lErr').textContent='';const em=toMail($('lMail').value),pw=$('lPass').value;$('lGo').disabled=true;
   try{if(signup){if(!isAdminEmail(em)){$('lErr').textContent='Solo el administrador general crea su cuenta aquí. Si trabajas en SICOL, pídele tu usuario y contraseña.';return}
-      const n=$('lName').value.trim();if(!n){$('lErr').textContent='Escribe tu nombre.';return}const c=await createUserWithEmailAndPassword(auth,em,pw);await updateProfile(c.user,{displayName:n})}
+      const n=$('lName').value.trim();if(!n){$('lErr').textContent='Escribe tu nombre.';return}const c=await createUserWithEmailAndPassword(auth,em,pw);await updateProfile(c.user,{displayName:n});await sendEmailVerification(c.user).catch(()=>{});gate()}
     else await signInWithEmailAndPassword(auth,em,pw)}catch(x){$('lErr').textContent=errTxt(x)}finally{$('lGo').disabled=false}};
 $('lForgot').onclick=async()=>{const em=toMail($('lMail').value);if(em.endsWith('@'+DOMINIO)){$('lErr').textContent='Si olvidaste tu contraseña, pídele al administrador general que te dé una nueva.';return}if(!em){$('lErr').textContent='Escribe tu correo y vuelve a tocar “Olvidé mi contraseña”.';return}
   try{await sendPasswordResetEmail(auth,em);$('lErr').textContent='Te mandamos un correo para cambiar la contraseña.'}catch(x){$('lErr').textContent=errTxt(x)}};
+$('vDone').onclick=async()=>{const u=auth.currentUser;if(!u)return;await reload(u);if(!u.emailVerified){$('vErr').textContent='Todavía no aparece confirmado. Abre el correo y toca el enlace.';return}await u.getIdToken(true);gate()};
+$('vResend').onclick=async()=>{try{await sendEmailVerification(auth.currentUser);$('vErr').textContent='Te lo volvimos a mandar. Revisa también Spam.'}catch(e){$('vErr').textContent=errTxt(e)}};
 for(const b of document.querySelectorAll('.bOut'))b.onclick=()=>{stopAll();signOut(auth).then(()=>{if($('vWait').hidden===false)location.reload()})};
 /* equipo (solo administrador general): 1 general, 3 oficina, 5 técnicos */
 const SLOTS=[['general','general','Administrador general'],['oficina1','admin','Oficina 1'],['oficina2','admin','Oficina 2'],['oficina3','admin','Oficina 3'],

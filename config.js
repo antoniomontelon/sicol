@@ -12,7 +12,7 @@ export const firebaseConfig = {
 
 // Correos que entran como administradores sin esperar aprobación.
 // Deben ser los mismos que están en firestore.rules (función adminEmail).
-export const ADMINS = ["admin@ejemplo.com"];
+export const ADMINS = ["hayjale64@gmail.com"];
 
 // Los usuarios que crea el administrador general (oficina1, tecnico1...) entran sin correo:
 // por dentro se guardan como usuario@DOMINIO. No tiene que existir; no se mandan correos ahí.
