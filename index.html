@@ -257,6 +257,7 @@ dialog.zoom{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-r
   <button id="bHist" type="button">Historial<span class="badge" id="nHist" hidden>0</span></button>
   <button id="bAlr" type="button" hidden>Alertas<span class="badge" id="nAlr" hidden>0</span></button>
   <button id="bTeam" type="button" hidden>Equipo</button>
+  <button id="bBk" type="button" hidden>Respaldo<span class="badge" id="nBk" hidden>!</span></button>
   <button type="button" class="bOut">Salir</button>
 </div>
 <nav id="nav" aria-label="Secciones"></nav>
@@ -355,6 +356,7 @@ dialog.zoom{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-r
 <!-- DEUDORES -->
 <section class="tab" id="t-deudores" hidden>
   <div class="bar"><h2>Deudores</h2></div>
+  <p class="note" id="dOld"></p>
   <div class="kpis" id="dK"></div>
   <div class="scroll"><table class="stack" id="dTab"></table></div>
   <p class="note">Se calcula con las ventas cerradas menos los ingresos registrados de cada cliente. Al registrar un pago se crea el ingreso en Ingresos y egresos.</p>
@@ -472,6 +474,14 @@ dialog.zoom{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-r
   <div class="dlg-b"><div class="scroll"><table class="stack" id="lTab"></table></div></div>
 </dialog>
 
+<dialog id="bdlg">
+  <div class="dlg-h"><h2>Respaldo</h2><button type="button" id="bkX">Cerrar</button></div>
+  <div class="dlg-b"><p class="amut">Descarga una copia de todo una vez por semana y guárdala fuera de este equipo, por ejemplo en Google Drive. Si se borra algo por error, desde aquí lo recuperas.</p>
+  <p class="amut"><b id="bkLast"></b></p>
+  <div class="row-act" style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="pri" id="bkGo">Descargar respaldo</button><button type="button" id="bkFot">Descargar fotos</button><button type="button" id="bkRes">Recuperar de un respaldo</button></div>
+  <input type="file" id="bkFile" accept=".json,application/json" hidden>
+  <p id="bkMsg" role="status"></p><div id="bkList" style="display:grid;gap:8px"></div></div>
+</dialog>
 <dialog id="tdlg">
   <div class="dlg-h"><h2>Equipo</h2><button type="button" id="tX">Cerrar</button></div>
   <div class="dlg-b"><p class="amut" id="tCount"></p><p class="amut">Solo tú das de alta y de baja. Toca <b>Dar de alta</b>, escribe el nombre y se crea su usuario y contraseña para mandárselos. <b>Técnico</b>: Agenda (7 días atrás a 14 adelante, sin montos), salidas de Stock y sus gastos con ticket. <b>Oficina</b>: todo, sin totales ni utilidad; no borra ni corrige dinero, precios ni entradas de stock.</p>

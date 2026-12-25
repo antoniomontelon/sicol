@@ -20,27 +20,42 @@ service cloud.firestore {
 
     // ===== Candados comunes =====
     function d() { return request.resource.data; }
-    // Firmado por quien está conectado y con la hora real del servidor (no la del teléfono)
+    // Firmado por quien está conectado y con la hora real del servidor (no la del teléfono).
+    // Lo capturado sin señal puede llegar hasta 7 días después, pero entonces lleva el sello con la hora en que llegó.
+    function reciente() { return d().updatedAt > request.time.toMillis() - 600000; }
     function firmado() {
       return d().updatedBy == request.auth.uid
         && d().updatedAt is int
-        && d().updatedAt > request.time.toMillis() - 600000
-        && d().updatedAt < request.time.toMillis() + 600000;
+        && d().updatedAt < request.time.toMillis() + 600000
+        && (reciente() || (d().get('srvAt', null) == request.time
+                           && d().updatedAt > request.time.toMillis() - 7 * 86400000));
     }
+    function idOk(id) { return id.matches('^[A-Za-z0-9_-]{1,80}$'); }
     // Todo cambio deja su renglón en el historial, en la misma operación
     function conHistorial(hcol, id) {
-      return d().hid is string
-        && getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data.ref == id
-        && getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data.by == request.auth.uid
-        && getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data.at == d().updatedAt;
+      let h = getAfter(/databases/$(db)/documents/$(hcol)/$(d().hid)).data;
+      return idOk(id) && d().hid is string
+        && h.ref == id && h.by == request.auth.uid && h.at == d().updatedAt
+        && (reciente() || h.get('srvAt', null) == request.time);
+    }
+    // Alerta que acompaña el cambio, en la misma operación
+    function alr() { return getAfter(/databases/$(db)/documents/alertas/$(d().aid)).data; }
+    function conAlerta(id) {
+      return d().get('aid', null) is string && alr().ref == id && alr().by == request.auth.uid
+        && alr().at == d().updatedAt && alr().visto == false;
     }
     function ok(id) { return firmado() && conHistorial('hist', id); }
     // Al crear, nadie puede ponerle el nombre de otro
     function creadoPorMi() { return d().createdBy == request.auth.uid; }
     function sinCambiar(k) { return !d().diff(resource.data).affectedKeys().hasAny(k); }
-    function sinMontos() {
-      return d().get('costo', '') == '' && d().get('anticipo', '') == '' && d().get('finiquito', '') == '';
-    }
+    // Los montos no se guardan en la cita (la lee el técnico): van en "montos"
+    function sinMonto(k) { return d().get(k, '') == ''; }
+    function sinMontos() { return sinMonto('costo') && sinMonto('anticipo') && sinMonto('finiquito'); }
+    function igual(k) { return d().get(k, '') == resource.data.get(k, ''); }
+    function montosIguales() { return igual('costo') && igual('anticipo') && igual('finiquito'); }
+
+    // La app pregunta aquí si ya están publicadas estas reglas
+    match /sistema/{id} { allow read: if aprobado(); }
 
     // ===== Usuarios: solo el administrador general aprueba y da roles =====
     match /usuarios/{uid} {
@@ -50,8 +65,7 @@ service cloud.firestore {
         || (general() && d().r in ['admin', 'operativo'] && d().aprobado == true);
       // Altas, bajas y credenciales: solo el administrador general (no puede crear otro general).
       allow update: if (general() && request.auth.uid != uid && d().r in ['admin', 'operativo'])
-        || (bossEmail() && request.auth.uid == uid)
-        || (request.auth != null && request.auth.uid == uid && sinCambiar(['aprobado', 'r', 'email', 'slot']));
+        || (bossEmail() && request.auth.uid == uid);
       allow delete: if false;
     }
 
@@ -63,38 +77,56 @@ service cloud.firestore {
     }
     match /citas/{id} {
       allow read: if admin() || (aprobado() && enVentana(resource.data));
-      allow create: if aprobado() && ok(id) && creadoPorMi() && (admin() || sinMontos());
+      allow create: if aprobado() && ok(id) && (creadoPorMi() || general()) && sinMontos();
       allow update: if aprobado() && ok(id) && sinCambiar(['createdBy', 'createdAt'])
-        && (admin() || (sinCambiar(['costo', 'anticipo', 'finiquito', 'telefono', 'cliente'])
-                        && enVentana(resource.data)));
+        && (montosIguales() || (admin() && sinMontos()))
+        && (admin() || (sinCambiar(['telefono', 'cliente']) && enVentana(resource.data)));
+      allow delete: if general();
+    }
+    // ===== Montos de cada cita: el técnico no los puede leer =====
+    // Cambiar un monto que ya estaba puesto exige su alerta, con las cifras reales.
+    function libre(k) { return resource.data.get(k, '') == '' || igual(k); }
+    function lista(x) { return [x.get('costo', ''), x.get('anticipo', ''), x.get('finiquito', '')]; }
+    match /montos/{id} {
+      allow read: if admin();
+      allow create: if admin() && ok(id);
+      allow update: if admin() && ok(id)
+        && (general() || (libre('costo') && libre('anticipo') && libre('finiquito'))
+            || (conAlerta(id) && alr().antes == lista(resource.data) && alr().despues == lista(d())));
       allow delete: if general();
     }
     // ===== Cotizaciones / ventas: una venta cerrada solo la toca el general =====
+    // Bajar el total o cambiar de vendedor exige su alerta, con las cifras reales.
+    function precioOk(id) {
+      return (d().total is number && d().total >= resource.data.total && igual('vendedor'))
+        || (d().total is number && conAlerta(id) && alr().de == resource.data.total && alr().a == d().total
+            && alr().deV == resource.data.get('vendedor', '') && alr().aV == d().get('vendedor', ''));
+    }
     match /cots/{id} {
       allow read: if admin();
-      allow create: if admin() && ok(id) && creadoPorMi() && d().get('estado', '') != 'Cerrada';
+      allow create: if ok(id) && (general() || (admin() && creadoPorMi() && d().get('estado', '') != 'Cerrada'));
       allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt'])
-        && (general() || resource.data.get('estado', '') != 'Cerrada');
+        && (general() || (resource.data.get('estado', '') != 'Cerrada' && precioOk(id)));
       allow delete: if general();
     }
     // ===== Stock: se registra, pero ya guardado solo lo corrige el general =====
     match /stock/{id} {
       allow read: if aprobado();
       // Entradas (compras y sobrantes): solo el general. Salidas: cualquiera del equipo.
-      allow create: if aprobado() && ok(id) && creadoPorMi() && d().cant is number && d().cant > 0
+      allow create: if aprobado() && ok(id) && (creadoPorMi() || general()) && d().cant is number && d().cant > 0
         && (d().tipo == 'salida' || general());
       allow update: if general() && ok(id);
       allow delete: if general();
     }
     match /cfe/{id} {
       allow read: if admin();
-      allow create: if admin() && ok(id) && creadoPorMi();
+      allow create: if admin() && ok(id) && (creadoPorMi() || general());
       allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt']);
       allow delete: if general();
     }
     match /equipos/{id} {
       allow read: if admin();
-      allow create: if admin() && ok(id) && creadoPorMi();
+      allow create: if admin() && ok(id) && (creadoPorMi() || general());
       allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt']);
       allow delete: if general();
     }
@@ -108,17 +140,23 @@ service cloud.firestore {
     // Oficina: registra y ve ingresos y egresos (la utilidad solo se muestra al general).
     // Técnico: solo carga sus propios gastos y solo ve los suyos.
     // Corregir o borrar dinero ya guardado: solo el general.
+    // El gasto del técnico debe traer una foto de ticket que él mismo subió
+    function conTicket() {
+      return d().get('ev', []).size() > 0
+        && getAfter(/databases/$(db)/documents/fotos/$(d().ev[0].fid)).data.by == request.auth.uid;
+    }
     match /movs/{id} {
       allow read: if admin() || (aprobado() && resource.data.createdBy == request.auth.uid);
-      allow create: if (admin() || (aprobado() && d().tipo == 'egreso')) && firmado() && conHistorial('histA', id) && creadoPorMi()
+      allow create: if (admin() || (aprobado() && d().tipo == 'egreso' && conTicket())) && firmado() && conHistorial('histA', id) && (creadoPorMi() || general())
         && d().monto is number && d().monto > 0;
       allow update: if general() && firmado() && conHistorial('histA', id);
       allow delete: if general();
     }
-    // ===== Fotos: nadie las borra salvo el general =====
+    // ===== Fotos: nadie las borra. Las de dinero (priv) solo las ve la oficina y quien la subió =====
     match /fotos/{id} {
-      allow read: if aprobado();
-      allow create: if aprobado() && d().by == request.auth.uid
+      allow get: if admin() || (aprobado() && (resource.data.by == request.auth.uid || resource.data.get('priv', false) != true));
+      allow list: if admin();
+      allow create: if aprobado() && idOk(id) && (d().by == request.auth.uid || general())
         && d().src is string && d().src.size() < 900000;
       allow update, delete: if false;
     }
@@ -133,13 +171,16 @@ service cloud.firestore {
     }
     match /alertas/{id} {
       allow read: if admin();
-      allow create: if aprobado() && d().by == request.auth.uid && d().visto == false;
+      allow create: if aprobado() && idOk(id) && d().by == request.auth.uid && d().visto == false;
       // el general solo puede marcarla como revisada; el texto no cambia
-      allow update: if general() && sinCambiar(['tipo', 'txt', 'by', 'at', 'ref', 'col']);
+      allow update: if general() && sinCambiar(['tipo', 'txt', 'by', 'at', 'ref', 'col', 'de', 'a', 'deV', 'aV', 'antes', 'despues', 'auto']);
     }
     match /accesos/{id} {
       allow read: if general() || (request.auth != null && resource.data.by == request.auth.uid);
-      allow create: if request.auth != null && d().by == request.auth.uid;
+      // Solo gente del equipo: un extraño con cuenta no puede llenar la base
+      allow create: if aprobado() && d().by == request.auth.uid
+        && d().keys().hasOnly(['by', 'n', 'at', 'ms', 'disp'])
+        && d().n is string && d().n.size() < 200 && d().disp is string && d().disp.size() < 40;
     }
   }
 }

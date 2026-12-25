@@ -3,7 +3,7 @@
 Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e historial que nadie puede borrar.
 
 ## Qué guarda y dónde
-- Firestore: citas, cots (cotizaciones), movs (ingresos/egresos, solo admin), prods, stock, cfe, equipos (bitácora), fotos (una foto comprimida por documento), hist / histA (historial inmutable; histA = movimientos de dinero, solo admin), usuarios.
+- Firestore: citas, cots (cotizaciones), movs (ingresos/egresos, solo admin), prods, stock, cfe, equipos (bitácora), fotos (una foto comprimida por documento; las de dinero llevan priv y el técnico solo ve las suyas), montos (costo/anticipo/finiquito de cada cita, aparte porque el técnico lee la cita), hist / histA (historial inmutable; histA = movimientos de dinero, solo admin), usuarios.
 - No usa Firebase Storage, así que funciona en el plan gratuito (Spark) sin tarjeta.
 
 ## Puesta en marcha
@@ -23,10 +23,19 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 - Técnico (rol interno `operativo`): solo Agenda (citas de 7 días atrás a 14 adelante, sin montos), Stock y "Mis gastos" (carga egresos con foto del ticket obligatoria; solo ve los suyos). No ve cotizador, ventas, CFE, bitácora de mantenimiento ni historial. El servidor no le entrega más citas que esa ventana, así que no puede bajar la lista de clientes.
 
 ## Candados antirrobo (en las reglas del servidor, no se brincan desde el navegador)
-- Todo cambio va firmado por quien está conectado, con hora real del servidor (±10 min) y con su renglón de historial en la misma operación.
+- Todo cambio va firmado por quien está conectado, con hora real del servidor (±10 min; lo capturado sin señal puede llegar hasta 7 días después con sello srvAt) y con su renglón de historial en la misma operación.
 - Historial, alertas, fotos y registro de accesos no se pueden editar ni borrar.
 - Borrar: solo el general. Los demás mandan una solicitud que aparece en Alertas con “Sí, borrar / No borrar”.
 - Alertas automáticas: intento bloqueado, cambio de montos en citas, cotización >10% abajo de lista, venta abajo de lo cotizado o a nombre de otro vendedor, salida de material sin cita, dinero registrado con fecha distinta a hoy, entrada fuera de horario (antes de 7:00 o después de 21:00).
+
+- El servidor exige la alerta, con cifras reales, para bajar una cotización, cambiarle el vendedor o cambiar montos ya puestos; y exige ticket propio en los gastos del técnico.
+- Revisión automática: la sesión del general busca precios bajos, totales que no cuadran, tickets repetidos, fechas raras y salidas sin cita.
+
+## Respaldo
+- Botón Respaldo (solo general): descarga datos y fotos en .json y recupera lo que falte, sin pisar lo que existe. No hay respaldo automático.
+
+## Cambios de reglas
+- La app lee sistema/reglas para saber si ya están publicadas las reglas con "montos"; si no, trabaja como antes. Publicar primero la app y luego las reglas.
 
 ## Uso
 - Guía completa paso a paso: Claude Doc "SICOL: pasar el sistema a la versión real".
