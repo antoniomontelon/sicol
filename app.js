@@ -1,7 +1,7 @@
 import {firebaseConfig,ADMINS,DOMINIO} from './config.js';
 import {initializeApp} from './vendor/firebase-app.js';
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,sendPasswordResetEmail,updateProfile,sendEmailVerification,reload} from './vendor/firebase-auth.js';
-import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,onSnapshot,query,orderBy,limit,where,writeBatch,serverTimestamp,terminate,clearIndexedDbPersistence,connectFirestoreEmulator} from './vendor/firebase-firestore.js';
+import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,onSnapshot,query,orderBy,limit,where,writeBatch,serverTimestamp,terminate,clearIndexedDbPersistence,connectFirestoreEmulator,getDocsFromServer,documentId,startAfter} from './vendor/firebase-firestore.js';
 import {connectAuthEmulator} from './vendor/firebase-auth.js';
 {
 const $=i=>document.getElementById(i);
@@ -135,10 +135,26 @@ let rT=0;function persist(){clearTimeout(rT);rT=setTimeout(renderAll,30)}
 const clean=o=>JSON.parse(JSON.stringify(o,(k,v)=>k==='src'?undefined:v));
 const denied=(col,what)=>{toast('El sistema bloqueó este cambio: no tienes permiso. Se avisó al administrador.');alerta('bloqueado',`${nm(me)} intentó ${what||'cambiar algo'} en ${MODN[col]||col} y el sistema lo bloqueó.`,'',col)};
 function wr(col,id,data){setDoc(doc(fs,col,id),clean(data)).catch(e=>{console.error(e);if(e.code==='permission-denied')denied(col);else toast('No se pudo guardar: '+e.message)})}
-function wrH(col,id,rec,h){const hid=uid();rec.hid=hid;h.at=rec.updatedAt;const b=writeBatch(fs);b.set(doc(fs,col,id),clean(rec));b.set(doc(fs,col==='movs'?'histA':'hist',hid),clean(h));
-  b.commit().catch(e=>{console.error(e);if(e.code==='permission-denied')denied(col,h.accion==='crear'?'registrar "'+h.label+'"':'modificar "'+h.label+'"');else toast('No se pudo guardar: '+e.message)});return hid}
+/* V2 = ya están publicadas las reglas nuevas de Firebase (montos aparte). Mientras no, la app trabaja como antes. */
+let V2=store.get('sic-v2',false);
+const AMT=['costo','anticipo','finiquito'];
+const R0={},M={};let mOk=false; /* R0 = cita tal como está guardada; M = montos (solo oficina y general) */
+async function probeV2(){try{await Promise.race([getDocFromServer(doc(fs,'sistema','reglas')),new Promise((_,n)=>setTimeout(()=>n(new Error('sin red')),5000))]);V2=true}catch(e){if(e.code==='permission-denied')V2=false}store.set('sic-v2',V2);return V2}
+const conMontos=(id,c)=>{const o={...c};if(V2&&M[id])for(const k of AMT)o[k]=M[id][k]??'';return o};
+/* guarda el registro con su renglón de historial (y su alerta, si lleva) en una sola operación */
+function wrH(col,id,rec,h,alr,re){const hid=uid();rec.hid=hid;delete rec.aid;h.at=rec.updatedAt;const r=clean(rec);delete r.srvAt;const b=writeBatch(fs);const sello={srvAt:serverTimestamp()};
+  if(alr){r.aid=alr.id;b.set(doc(fs,'alertas',alr.id),clean(alr.data))}
+  if(col==='citas'&&V2&&isAdmin()&&mOk){const m={};for(const k of AMT){m[k]=r[k]??'';r[k]=''}
+    const old=M[id];if(old?AMT.some(k=>m[k]!==(old[k]??''))||old.fms!==r.fms:AMT.some(k=>m[k]!==''))b.set(doc(fs,'montos',id),{...m,fms:r.fms||0,updatedBy:r.updatedBy,updatedAt:r.updatedAt,hid,...(alr?{aid:alr.id}:{}),...sello})}
+  b.set(doc(fs,col,id),{...r,...sello});b.set(doc(fs,col==='movs'?'histA':'hist',hid),{...clean(h),...sello});
+  const p=b.commit().then(()=>true).catch(async e=>{
+    /* si las reglas nuevas se acaban de publicar con la app abierta, se vuelve a cargar y se guarda otra vez */
+    if(e.code==='permission-denied'&&col==='citas'&&!V2&&!re&&await probeV2()){listen();for(let i=0;i<50&&!mOk&&isAdmin();i++)await new Promise(r=>setTimeout(r,100));return wrH(col,id,rec,h,alr,true).p}
+    console.error(e);if(e.code==='permission-denied')denied(col,h.accion==='crear'?'registrar "'+h.label+'"':'modificar "'+h.label+'"');else toast('No se pudo guardar: '+e.message);return false});
+  return{hid,p}}
 /* alertas antirrobo */
-function alerta(tipo,txt,ref,col,extra){if(!me)return;const id=uid();setDoc(doc(fs,'alertas',id),clean({tipo,txt,ref:ref||'',col:col||'',by:me,at:Date.now(),visto:false,...(extra||{})})).catch(e=>console.error('alerta',e))}
+const mkAlr=(tipo,txt,ref,col,extra,id)=>({id:id||uid(),data:{tipo,txt,ref:ref||'',col:col||'',by:me,at:Date.now(),visto:false,...(extra||{})}});
+function alerta(...a){if(!me)return;const{id,data}=mkAlr(...a);setDoc(doc(fs,'alertas',id),clean(data)).catch(e=>console.error('alerta',e))}
 /* candados: qué puede cambiar cada quien (las reglas del servidor hacen lo mismo) */
 function lock(col,prev,rec){if(isGen())return'';
   if(col==='prods')return'Solo el administrador general cambia precios y productos.';
@@ -153,7 +169,8 @@ const PH={},PHL={};
 const phSrc=e=>e.src||PH[e.fid]||'';
 function loadPh(arr,cb){const need=arr.filter(e=>e.fid&&!PH[e.fid]&&!PHL[e.fid]);if(!need.length)return;
   Promise.all(need.map(e=>{PHL[e.fid]=1;return getDoc(doc(fs,'fotos',e.fid)).then(d=>{if(d.exists())PH[e.fid]=d.data().src}).catch(()=>{})})).then(cb)}
-async function newPhoto(file,max,meta){const src=await shrink(file,max);const fid=uid();PH[fid]=src;await setDoc(doc(fs,'fotos',fid),{src,by:me,at:Date.now()}).catch(e=>{toast('No se pudo subir la foto');throw e});return{fid,...meta,at:Date.now(),by:me}}
+async function newPhoto(file,max,meta,priv){const src=await shrink(file,max);const fid=uid();PH[fid]=src;/* no se espera a la red: sin señal queda en cola y sube antes que el registro que la usa. priv = ticket o factura */
+  setDoc(doc(fs,'fotos',fid),{src,by:me,at:Date.now(),...(priv?{priv:true}:{})}).catch(e=>{console.error(e);toast('No se pudo subir la foto')});return{fid,...meta,at:Date.now(),by:me}}
 const LABELS={equipos:{cliente:'Cliente',telefono:'Teléfono',equipo:'Equipo',descripcion:'Descripción',fechaInst:'Fecha de instalación',frecuencia:'Cada (meses)',proximo:'Próximo mantenimiento',avisado:'Último aviso'},citas:{equipo:'Equipo',detalle:'Detalle',fecha:'Fecha',hora:'Hora',tipo:'Tipo',folio:'Folio',estado:'Estado',cliente:'Cliente',telefono:'Teléfono',tecnicos:'Técnicos',domicilio:'Domicilio',servicio:'Servicio',costo:'Costo',anticipo:'Anticipo',finiquito:'Finiquito',notas:'Notas'},
   movs:{tipo:'Tipo',fecha:'Fecha',concepto:'Concepto',cliente:'Cliente',proveedor:'Proveedor',monto:'Monto',metodo:'Método de pago',finiquitado:'Finiquitado'},
   prods:{cat:'Categoría',nombre:'Nombre',precio:'Precio',unidad:'Unidad',mult:'Multiplicador'},
@@ -167,19 +184,26 @@ function put(col,id,data,label,accion){
   const prev=id?DB[col][id]:null;const now=Date.now();const rid=id||uid();
   const rec={...(prev||{}),...data,updatedBy:me,updatedAt:now};if(col==='citas'&&rec.fecha)rec.fms=fms(rec.fecha);
   if(!prev){rec.createdBy=me;rec.createdAt=now;rec.by=rec.by||me;rec.at=rec.at||now;rec.suc=rec.suc||newSuc()}
+  if(col==='citas'&&V2&&isAdmin()&&!mOk){toast('Todavía se están cargando los datos. Intenta en unos segundos.');return prev?rid:null}
   const cambios=prev?diff(col,prev,rec):[];
   if(prev)for(const[k,l]of[['ev','Evidencias previas'],['fotos','Fotos de la visita']]){const a=(prev[k]||[]).length,b=(rec[k]||[]).length;if(a!==b)cambios.push({campo:l,antes:a+' fotos',despues:b+' fotos'})}
   if(prev&&!cambios.length){return rid}
   const lk=lock(col,prev,rec);if(lk){toast(lk);alerta('bloqueado',`${nm(me)} intentó ${prev?'modificar':'crear'} "${label||''}" en ${MODN[col]} y el sistema lo bloqueó.`+(cambios.length?' Quería cambiar: '+cambios.map(c=>c.campo+' de '+c.antes+' a '+c.despues).join('; ')+'.':''),rid,col);return prev?rid:null}
-  if(prev&&!isGen()&&col==='citas'&&cambios.some(c=>/Costo|Anticipo|Finiquito/i.test(c.campo)&&c.antes&&c.antes!=='—'))alerta('dinero',`${nm(me)} cambió montos de la cita de ${rec.cliente}: `+cambios.filter(c=>/Costo|Anticipo|Finiquito/i.test(c.campo)).map(c=>c.campo+' de '+c.antes+' a '+c.despues).join('; ')+'.',rid,col);
+  /* bajar una cotización, cambiar de vendedor o mover montos ya puestos solo se puede con su alerta: el servidor la exige */
+  let alr=null;
+  if(prev&&!isGen()&&col==='citas'){const cm=cambios.filter(c=>/^(Costo|Anticipo|Finiquito)$/.test(c.campo)&&c.antes);
+    if(cm.length)alr=mkAlr('dinero',`${nm(me)} cambió montos de la cita de ${rec.cliente}: `+cm.map(c=>c.campo+' de '+c.antes+' a '+(c.despues||'vacío')).join('; ')+'.',rid,col,{antes:AMT.map(k=>prev[k]??''),despues:AMT.map(k=>rec[k]??'')})}
+  if(prev&&!isGen()&&col==='cots'){const baja=rec.total<prev.total,ven=rec.vendedor!==prev.vendedor;
+    if(baja||ven)alr=mkAlr(baja?'descuento':'venta',`${nm(me)} cambió la cotización ${rec.folio||''} de ${rec.cliente}`+(rec.estado==='Cerrada'?' al registrar la venta':'')+'.',rid,col,{de:prev.total,a:rec.total,deV:prev.vendedor??'',aV:rec.vendedor??''})}
+  if(alr)alr.data.at=now;
   DB[col][rid]=rec;const h={mod:MODN[col],ref:rid,label:label||'',by:me,at:now,accion:accion||(prev?'editar':'crear'),cambios};
-  const hid=wrH(col,rid,rec,h);DB.hist[hid]=h;
+  const{hid}=wrH(col,rid,rec,h,alr);DB.hist[hid]=h;
   persist();return rid;
 }
 function del(col,id,label){
   if(!isGen()){alerta('borrar',`${nm(me)} pidió borrar "${label||''}" de ${MODN[col]}.`,id,col,{pendiente:true});toast('Se mandó la solicitud al administrador general. Él decide si se borra.');return false}
   delete DB[col][id];const h={mod:MODN[col],ref:id,label:label||'',by:me,at:Date.now(),accion:'borrar',cambios:[]};const hid=uid();
-  const b=writeBatch(fs);b.delete(doc(fs,col,id));b.set(doc(fs,col==='movs'?'histA':'hist',hid),h);b.commit().catch(e=>toast('No se pudo borrar: '+e.message));DB.hist[hid]=h;persist();return true}
+  const b=writeBatch(fs);b.delete(doc(fs,col,id));if(col==='citas'&&V2)b.delete(doc(fs,'montos',id));b.set(doc(fs,col==='movs'?'histA':'hist',hid),h);b.commit().catch(e=>toast('No se pudo borrar: '+e.message));DB.hist[hid]=h;persist();return true}
 
 /* ---------- navegación ---------- */
 let tab='agenda';
@@ -187,12 +211,12 @@ function allowed(t){const x=TABS.find(a=>a[0]===t);return x&&(x[2]==='all'||x[2]
 function route(){let h=location.hash.slice(1);if(!allowed(h))h='agenda';tab=h;
   $('nav').innerHTML=TABS.filter(t=>allowed(t[0])).map(([k,l])=>`<a href="#${k}"${k===tab?' aria-current="page"':''}>${k==='finanzas'&&isTec()?'Mis gastos':l}</a>`).join('');
   for(const[k]of TABS)$('t-'+k).hidden=k!==tab;renderAll()}
-addEventListener('hashchange',route);
+addEventListener('hashchange',()=>{if(OLD==='error')OLD='';route()});
 function renderAll(){
   const R={agenda:rAgenda,finanzas:rFin,cotizador:rCz,ventas:rVen,stock:rStock,deudores:rDeu,cfe:rCfe,mant:rMant,productos:rProd};
   R[tab]?.();rHistBadge();
 }
-function setWho(){$('bTeam').hidden=!isGen();$('who').textContent=me?(USERS[me]?.n||auth.currentUser?.email||'')+' · '+(ROLN[USERS[me]?.r]||''):''}
+function setWho(){$('bTeam').hidden=$('bBk').hidden=!isGen();$('who').textContent=me?(USERS[me]?.n||auth.currentUser?.email||'')+' · '+(ROLN[USERS[me]?.r]||''):''}
 $('suc').innerHTML='<option value="">Todas las sucursales</option>'+SUCS.map(s=>`<option${s===suc?' selected':''}>${s}</option>`).join('');
 $('suc').onchange=()=>{suc=$('suc').value;store.set('sic-suc',suc);renderAll()};
 
@@ -200,8 +224,10 @@ $('suc').onchange=()=>{suc=$('suc').value;store.set('sic-suc',suc);renderAll()};
 let histSeen=store.get('sic-hseen',0);
 const MODL={agenda:'Agenda',finanzas:'Ingresos/egresos',productos:'Productos',stock:'Stock',cfe:'Trámites CFE',cotizador:'Cotizador',mantenimiento:'Mantenimiento'};
 const hList=()=>Object.values(DB.hist).sort((a,b)=>b.at-a.at);
-function li(x){const what={crear:'creó',borrar:'eliminó',mover:'movió',editar:'modificó',vender:'registró la venta de',servicio:'registró servicio de',avisar:'mandó aviso a',perder:'marcó como perdida'}[x.accion]||'modificó';
-  return `<li class="${x.by!==me&&x.at>histSeen?'new':''}"><b>${esc(nm(x.by))}</b> ${what} <b>${esc(x.label)}</b> <span class="pill">${esc(MODL[x.mod]||x.mod)}</span><div class="m">${esc(ago(x.at))}</div>
+const ms=t=>t?.toMillis?.()||(t?.seconds||0)*1000;
+const tarde=x=>ms(x.srvAt)-x.at>600000?' · capturado sin señal, llegó '+esc(ago(ms(x.srvAt))):'';
+function li(x){const what={crear:'creó',borrar:'eliminó',mover:'movió',editar:'modificó',vender:'registró la venta de',servicio:'registró servicio de',avisar:'mandó aviso a',perder:'marcó como perdida',proteger:'protegió los montos de',restaurar:'recuperó del respaldo'}[x.accion]||'modificó';
+  return `<li class="${x.by!==me&&x.at>histSeen?'new':''}"><b>${esc(nm(x.by))}</b> ${what} <b>${esc(x.label)}</b> <span class="pill">${esc(MODL[x.mod]||x.mod)}</span><div class="m">${esc(ago(x.at))}${tarde(x)}</div>
   ${x.cambios?.length?`<ul class="ch">${x.cambios.map(c=>`<li>${esc(c.campo)}: ${c.antes?`<s>${esc(c.antes)}</s> → `:''}<ins>${esc(c.despues===''?'(vacío)':c.despues)}</ins></li>`).join('')}</ul>`:''}</li>`}
 function rHistBadge(){const n=hList().filter(x=>x.by!==me&&x.at>histSeen&&(isAdmin()||['agenda','stock','cfe','mantenimiento'].includes(x.mod))).length;$('nHist').hidden=!n;$('nHist').textContent=n}
 $('bHist').onclick=()=>{$('hList').innerHTML=hList().filter(x=>isAdmin()||['agenda','stock','cfe','mantenimiento'].includes(x.mod)).slice(0,300).map(li).join('')||'<li>Sin cambios.</li>';$('hdlg').showModal();histSeen=Date.now();store.set('sic-hseen',histSeen);rHistBadge()};
@@ -345,7 +371,7 @@ let fFil='todos';$('fMes').value=ym(new Date());
 const movs=()=>Object.entries(DB.movs).map(([id,m])=>({...m,id})).filter(sucOk);
 function monthsBack(n){const out=[];const d=new Date();d.setDate(1);for(let i=n-1;i>=0;i--){const x=new Date(d);x.setMonth(x.getMonth()-i);out.push(ym(x))}return out}
 function rFin(){
-  const mes=$('fMes').value||ym(new Date());const all=movs(),ms=all.filter(m=>m.fecha.slice(0,7)===mes);
+  const mes=$('fMes').value||ym(new Date());if(mes<=CORTE().slice(0,7))loadOld();const all=movs(),ms=all.filter(m=>m.fecha.slice(0,7)===mes);
   const ing=ms.filter(m=>m.tipo==='ingreso').reduce((s,m)=>s+m.monto,0),egr=ms.filter(m=>m.tipo==='egreso').reduce((s,m)=>s+m.monto,0),ut=ing-egr;
   const pend=ms.filter(m=>m.tipo==='ingreso'&&!m.finiquitado).length;
   $('fK').innerHTML=`<div class="kpi g"><span>Ingresos de ${MESL[+mes.slice(5)-1]}</span><b>${money(ing)}</b></div><div class="kpi r"><span>Egresos</span><b>${money(egr)}</b></div>${isGen()?`<div class="kpi ${ut>=0?'g':'r'}"><span>Utilidad (ingresos − egresos)</span><b>${money(ut)}</b></div>`:''}<div class="kpi"><span>Ingresos sin finiquitar</span><b>${pend}</b></div>`;
@@ -374,9 +400,9 @@ function openMov(id,tipo,pre){const m=id?DB.movs[id]:{tipo,fecha:TODAY,metodo:'E
   openForm((id?'Editar ':isTec()?'Cargar gasto':'Nuevo ')+(isTec()&&!id?'':tipo),fs,m,o=>{if(!o.monto||o.monto<0){toast('Escribe el monto');return false}
     if(!id&&isTec()&&tipo==='egreso'&&!movEv.length){toast('Sube la foto del ticket para poder guardar el gasto');return false}
     if(id&&!isGen()){const ch=['monto','fecha','metodo','concepto','cliente','proveedor','finiquitado'].filter(k=>String(o[k]??'')!==String(m[k]??''));if(!ch.length)return;toast('Un movimiento ya guardado solo lo corrige el administrador general. Se le avisó para que lo revise.');alerta('bloqueado',`${nm(me)} quiso corregir un ${tipo} de ${money(m.monto)} (${m.cliente||m.proveedor||''}): `+ch.map(k=>k+' '+(m[k]??'')+' → '+(o[k]??'')).join(', ')+'.',id,'movs');return false}
-    if(!isGen()&&(o.fecha<ymd(new Date(Date.now()-3*864e5))||o.fecha>ymd(new Date(Date.now()+864e5))))alerta('fecha',`${nm(me)} registró un ${tipo} de ${money(o.monto)} con fecha ${fmtD(o.fecha)}, distinta a hoy.`,id||'','movs');o.tipo=tipo;if(m.ref)o.ref=m.ref;if(tipo==='egreso')o.ev=movEv;put('movs',id,o,(o.cliente||o.proveedor)+' '+money(o.monto));toast('Guardado')},id?()=>del('movs',id,(m.cliente||m.proveedor)+' '+money(m.monto)):null);
+    let rara=false;if(!isGen()&&(o.fecha<ymd(new Date(Date.now()-3*864e5))||o.fecha>ymd(new Date(Date.now()+864e5))))rara=true;o.tipo=tipo;if(m.ref)o.ref=m.ref;if(tipo==='egreso')o.ev=movEv;const nid=put('movs',id,o,(o.cliente||o.proveedor)+' '+money(o.monto));if(rara)alerta('fecha',`${nm(me)} registró un ${tipo} de ${money(o.monto)} con fecha ${fmtD(o.fecha)}, distinta a hoy.`,nid,'movs');toast('Guardado')},id?()=>del('movs',id,(m.cliente||m.proveedor)+' '+money(m.monto)):null);
   if(tipo==='egreso'){const draw=()=>{loadPh(movEv,()=>$('gdlg').open&&draw());$('mvG').innerHTML=movEv.map((e,i)=>`<figure><img src="${esc(phSrc(e))}" alt="Factura"><button type="button" data-rm="${i}">Quitar</button></figure>`).join('')};draw();
-    $('mvFile').onchange=async e=>{for(const f of[...e.target.files]){try{movEv.push(await newPhoto(f,1100,{t:'Factura'}))}catch{}}e.target.value='';draw()};
+    $('mvFile').onchange=async e=>{for(const f of[...e.target.files]){try{movEv.push(await newPhoto(f,1100,{t:'Factura'},true))}catch{}}e.target.value='';draw()};
     $('mvG').onclick=e=>{const b=e.target.closest('[data-rm]');if(b){movEv.splice(+b.dataset.rm,1);draw()}}}
 }
 $('bIng').onclick=()=>openMov(null,'ingreso');$('bEgr').onclick=()=>openMov(null,'egreso');
@@ -406,7 +432,7 @@ function rCz(){
   czSum();
 }
 function czSum(){const ls=czLines(),t=ls.reduce((s,l)=>s+l.precio*l.cant,0);
-  $('czSum').innerHTML=(ls.map(l=>`<div class="hbar" style="grid-template-columns:1fr auto"><span style="font-size:13px">${l.cant} × ${esc(l.nombre.slice(0,48))}${l.nombre.length>48?'…':''}</span><b>${money2(l.precio*l.cant)}</b></div>`).join('')||'<p class="note">Agrega cantidades en las pestañas.</p>')+`<div class="kpi" style="margin-top:10px"><span>Total</span><b>${money2(t)}</b></div>`;
+  $('czSum').innerHTML=(ls.map(l=>`<div class="hbar" style="grid-template-columns:1fr auto"><span style="font-size:13px">${esc(l.cant)} × ${esc(l.nombre.slice(0,48))}${l.nombre.length>48?'…':''}</span><b>${money2(l.precio*l.cant)}</b></div>`).join('')||'<p class="note">Agrega cantidades en las pestañas.</p>')+`<div class="kpi" style="margin-top:10px"><span>Total</span><b>${money2(t)}</b></div>`;
   const tel=$('czTel').value.replace(/\D/g,'');$('czWa').innerHTML=tel.length>=10&&!$('czGen').checked?`<a class="wa" style="display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;background:#1f9d55;color:#fff;font-weight:600;text-decoration:none" href="https://wa.me/${tel.length===10?'52'+tel:tel}?text=${encodeURIComponent('Hola, le comparto su cotización de paneles solares por '+money2(t)+'. Vigencia 15 días hábiles.')}" target="_blank" rel="noopener">Enviar por WhatsApp</a>`:'';
   return t}
 $('czTabs').addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(b){czCat=b.dataset.cat;rCz()}});
@@ -428,15 +454,16 @@ $('czItems').addEventListener('click',e=>{
 function czData(){const ls=czLines();return{cliente:$('czGen').checked?'Cliente general':$('czNom').value.trim()||'Cliente general',telefono:$('czGen').checked?'':$('czTel').value.trim(),direccion:$('czGen').checked?'':$('czDir').value.trim(),general:$('czGen').checked,vendedor:$('czVen').value,paneles:+$('czN').value||0,items:ls.map(({id,cat,nombre,precio,cant})=>({id,cat,nombre,precio,cant})),total:ls.reduce((s,l)=>s+l.precio*l.cant,0)}}
 $('czSave').onclick=()=>{const d=czData();if(!d.items.length){toast('Agrega al menos un concepto');return}
   const rebaj=d.items.filter(i=>DB.prods[i.id]&&i.precio<DB.prods[i.id].precio*0.9);
-  if(rebaj.length&&!isGen())alerta('descuento',`${nm(me)} cotizó a ${d.cliente} con precios más de 10% abajo de lista: `+rebaj.map(i=>i.nombre.slice(0,40)+' a '+money(i.precio)+' (lista '+money(DB.prods[i.id].precio)+')').join('; ')+'.',cz.id||'','cots');
   if(!cz.id){let n=0;for(const q of Object.values(DB.cots)){const m=String(q.folio).match(/(\d+)$/);if(m)n=Math.max(n,+m[1])}d.folio='COT-'+String(n+1).padStart(4,'0');d.fecha=TODAY;d.estado='Enviada'}
-  cz.id=put('cots',cz.id,d,d.cliente+' '+money(d.total));const qq=DB.cots[cz.id];$('czInfo').innerHTML=qq.estado==='Cerrada'?'Guardada. Esta cotización ya está vendida.':'Guardada como <b>'+esc(qq.folio)+'</b> a nombre de '+esc(nm(qq.vendedor))+'. Cuando el cliente acepte: <button type="button" class="pri sm" data-sell="'+esc(cz.id)+'">Registrar venta</button>';toast('Cotización guardada')};
+  cz.id=put('cots',cz.id,d,d.cliente+' '+money(d.total));
+  if(rebaj.length&&!isGen())alerta('descuento',`${nm(me)} cotizó a ${d.cliente} con precios más de 10% abajo de lista: `+rebaj.map(i=>i.nombre.slice(0,40)+' a '+money(i.precio)+' (lista '+money(DB.prods[i.id].precio)+')').join('; ')+'.',cz.id,'cots');
+  const qq=DB.cots[cz.id];$('czInfo').innerHTML=qq.estado==='Cerrada'?'Guardada. Esta cotización ya está vendida.':'Guardada como <b>'+esc(qq.folio)+'</b> a nombre de '+esc(nm(qq.vendedor))+'. Cuando el cliente acepte: <button type="button" class="pri sm" data-sell="'+esc(cz.id)+'">Registrar venta</button>';toast('Cotización guardada')};
 $('bCzNew').onclick=()=>{newCz();rCz()};
 function cotSheet(q){const words=letras(q.total);
   return`<div class="top"><div><div class="co"><img src="logo.png" alt="SICOL"></div><b>SERVICIOS INTEGRALES DE COLIMA</b><br><div style="font-size:11px">Datos fiscales y correo se configuran en la versión final</div></div><div style="text-align:right">COLIMA, COL. A ${esc(fechaLarga(q.fecha||TODAY).toUpperCase())}<br>${esc(q.folio||'')}</div></div>
   ${q.general?'<p><b>Cliente:</b> Cliente general</p>':`<p><b>Cliente:</b> ${esc(q.cliente)}${q.telefono?' · Tel. '+esc(q.telefono):''}${q.direccion?'<br><b>Dirección:</b> '+esc(q.direccion):''}</p>`}
   <h2>COTIZACIÓN DE PANELES SOLARES</h2>
-  <table><thead><tr><th>CONCEPTO</th><th class="n">PRECIO</th><th class="n">CANTIDAD</th><th class="n">IMPORTE</th></tr></thead><tbody>${q.items.map(i=>`<tr><td>${esc(i.nombre)}</td><td class="n">${money2(i.precio)}</td><td class="n">${i.cant}</td><td class="n">${money2(i.precio*i.cant)}</td></tr>`).join('')}</tbody></table>
+  <table><thead><tr><th>CONCEPTO</th><th class="n">PRECIO</th><th class="n">CANTIDAD</th><th class="n">IMPORTE</th></tr></thead><tbody>${q.items.map(i=>`<tr><td>${esc(i.nombre)}</td><td class="n">${money2(i.precio)}</td><td class="n">${esc(i.cant)}</td><td class="n">${money2(i.precio*i.cant)}</td></tr>`).join('')}</tbody></table>
   <div class="tot">TOTAL: ${money2(q.total)}</div><p style="text-align:center;font-size:12px">(${esc(words)} PESOS 00/100 M.N.)</p>
   <div class="nota"><b>NOTA:</b><br>${q.paneles?`*PRODUCCIÓN PROMEDIO BIMESTRAL ESTIMADA DE ${Math.round(q.paneles*101.25).toLocaleString('es-MX')} kW<br>`:''}*TODOS NUESTROS PAQUETES INCLUYEN INSTALACIÓN Y TRÁMITE CON CFE CORRESPONDIENTES. TIEMPO ESTIMADO PARA ENTREGA DE DOCUMENTACIÓN ES DE 2 MESES<br>*PAGO EN EFECTIVO O TRANSFERENCIA: REQUERIMOS EL 50% A LA FIRMA DEL CONTRATO Y EL RESTANTE 50% EL DÍA DE LA INSTALACIÓN<br>*6 MSI CON TARJETAS BANCARIAS PARTICIPANTES<br>*VIGENCIA 15 DÍAS HÁBILES<br><br>Atendió: ${esc(nm(q.vendedor))}</div>`}
 $('czPrev').onclick=()=>{const d=czData();if(!d.items.length){toast('Agrega al menos un concepto');return}d.folio=cz.id?DB.cots[cz.id].folio:'(sin guardar)';d.fecha=cz.id?DB.cots[cz.id].fecha:TODAY;sheet('Cotización',cotSheet(d))};
@@ -462,7 +489,7 @@ function letras(n){n=Math.floor(n);if(n===0)return'CERO';
 
 /* ===================== VENTAS ===================== */
 $('vMes').value=ym(new Date());
-function rVen(){const mes=$('vMes').value||ym(new Date());const all=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(sucOk);
+function rVen(){const mes=$('vMes').value||ym(new Date());if(mes<=CORTE().slice(0,7))loadOld();const all=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(sucOk);
   const cerr=all.filter(q=>q.estado==='Cerrada'&&(q.cerradaEn||q.fecha).slice(0,7)===mes),cot=all.filter(q=>q.fecha.slice(0,7)===mes);
   const tot=cerr.reduce((s,q)=>s+q.total,0);
   $('vK').innerHTML=`<div class="kpi g"><span>Ventas cerradas de ${MESL[+mes.slice(5)-1]}</span><b>${money(tot)}</b></div><div class="kpi"><span>Número de ventas</span><b>${cerr.length}</b></div><div class="kpi"><span>Cotizaciones hechas</span><b>${cot.length}</b></div><div class="kpi"><span>Cierre (cerradas / cotizadas)</span><b>${cot.length?Math.round(cot.filter(q=>q.estado==='Cerrada').length/cot.length*100):0}%</b></div><div class="kpi"><span>Paneles vendidos</span><b>${cerr.reduce((s,q)=>s+(q.paneles||0),0)}</b></div>`;
@@ -473,7 +500,7 @@ function rVen(){const mes=$('vMes').value||ym(new Date());const all=Object.entri
   $('vChart').innerHTML=mm.map((k,i)=>`<div><b>${money(Math.round(vals[i]/1000))}k</b><div class="bars"><i style="height:${vals[i]/m2*100}%;width:min(34px,60%)"></i></div>${MES[+k.slice(5)-1]}</div>`).join('');
   const pend=all.filter(q=>q.estado==='Enviada').sort((a,b)=>b.fecha.localeCompare(a.fecha));
   $('vPend').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Cotizó</th><th>Días</th><th class="n">Total</th><th></th></tr></thead><tbody>'+(pend.map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td><b>${esc(q.cliente)}</b></td><td>${esc(nm(q.vendedor))}</td><td><span class="pill ${daysBetween(q.fecha,TODAY)>15?'p-red':'p-amb'}">${daysBetween(q.fecha,TODAY)} días</span></td><td class="n">${money(q.total)}</td><td><button type="button" class="sm pri" data-sell="${esc(q.id)}">Registrar venta</button> <button type="button" class="sm" data-pv="${esc(q.id)}">Ver</button> <button type="button" class="sm danger" data-lost="${esc(q.id)}">Perdida</button></td></tr>`).join('')||'<tr><td colspan="7" class="empty">No hay cotizaciones pendientes.</td></tr>')+'</tbody>';
-  $('vTab').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th>Paneles</th><th class="n">Total</th><th>Estado</th></tr></thead><tbody>'+(cot.sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td>${esc(q.cliente)}</td><td>${esc(nm(q.vendedor))}</td><td>${q.paneles||''}</td><td class="n">${money(q.total)}</td><td><span class="pill ${ESTC[q.estado]||''}">${esc(q.estado)}</span></td></tr>`).join('')||'<tr><td colspan="7" class="empty">Sin cotizaciones este mes.</td></tr>')+'</tbody>'}
+  $('vTab').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th>Paneles</th><th class="n">Total</th><th>Estado</th></tr></thead><tbody>'+(cot.sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td>${esc(q.cliente)}</td><td>${esc(nm(q.vendedor))}</td><td>${esc(q.paneles||'')}</td><td class="n">${money(q.total)}</td><td><span class="pill ${ESTC[q.estado]||''}">${esc(q.estado)}</span></td></tr>`).join('')||'<tr><td colspan="7" class="empty">Sin cotizaciones este mes.</td></tr>')+'</tbody>'}
 $('vMes').addEventListener('change',rVen);
 document.addEventListener('click',e=>{const b=e.target.closest('[data-sell]');if(b){openVenta(b.dataset.sell);return}
   const l=e.target.closest('[data-lost]');if(l){const q=DB.cots[l.dataset.lost];put('cots',l.dataset.lost,{estado:'Perdida'},q.folio+' '+q.cliente,'perder');toast(q.folio+' marcada como perdida');return}
@@ -481,7 +508,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-sell]');if
 function openVenta(qid){const q=DB.cots[qid];if(!q)return;
   const ini=Math.round(q.total/2);const nx=new Date();nx.setDate(nx.getDate()+7);
   openForm('Registrar venta · '+q.folio,[
-    {k:'_i',t:'html',h:`<p style="margin:0"><b>${esc(q.cliente)}</b> · ${q.paneles?q.paneles+' paneles · ':''}cotizado en ${money2(q.total)} por ${esc(nm(q.vendedor))}</p>`},
+    {k:'_i',t:'html',h:`<p style="margin:0"><b>${esc(q.cliente)}</b> · ${q.paneles?esc(q.paneles)+' paneles · ':''}cotizado en ${money2(q.total)} por ${esc(nm(q.vendedor))}</p>`},
     {k:'vendedor',l:'¿Quién vendió?',t:'select',o:team().map(([k,u])=>[k,u.n])},
     {k:'fecha',l:'Fecha de la venta',t:'date',req:1},
     {k:'total',l:'Monto final de la venta ($)',t:'number',req:1},
@@ -495,8 +522,6 @@ function openVenta(qid){const q=DB.cots[qid];if(!q)return;
     {vendedor:q.vendedor,fecha:TODAY,total:q.total,anticipo:ini,metodo:'Transferencia',cita:true,fechaInst:ymd(nx),hora:'09:00',tecnicos:'',cfe:true},
     o=>{if(!o.total){toast('Falta el monto');return false}
       const ant=+o.anticipo||0;
-      if(!isGen()&&o.total<q.total*0.95)alerta('descuento',`${nm(me)} registró la venta ${q.folio} de ${q.cliente} en ${money(o.total)}, abajo de lo cotizado (${money(q.total)}).`,qid,'cots');
-      if(!isGen()&&o.vendedor!==q.vendedor)alerta('venta',`${nm(me)} registró la venta ${q.folio} a nombre de ${nm(o.vendedor)}, pero la cotizó ${nm(q.vendedor)}.`,qid,'cots');
       put('cots',qid,{estado:'Cerrada',cerradaEn:o.fecha,vendedor:o.vendedor,total:o.total},q.folio+' '+q.cliente+' por '+money(o.total),'vender');
       if(ant>0)put('movs',null,{tipo:'ingreso',ref:qid,fecha:o.fecha,concepto:'Anticipo '+q.folio,cliente:q.cliente,monto:ant,metodo:o.metodo,finiquitado:ant>=o.total,suc:q.suc},q.cliente+' '+money(ant));
       const serv=(q.paneles?'Instalación de '+q.paneles+' paneles':'Instalación')+((q.items||[]).find(i=>/INVERSOR/.test(i.nombre))?' con '+(q.items.find(i=>/INVERSOR/.test(i.nombre)).nombre.match(/(MICRO)?INVERSOR[^,]*?\d+(\.\d+)?\s?KW/i)?.[0]||'inversor').toLowerCase():'');
@@ -511,17 +536,22 @@ function rStock(){$('bEnt').hidden=!isGen();const q=$('sQ').value.trim().toLower
   const by={};for(const m of mv){const b=by[m.prod]=by[m.prod]||{ent:0,sal:0,le:'',ls:'',lp:''};if(m.tipo==='entrada'){b.ent+=m.cant;if(m.fecha>b.le)b.le=m.fecha}else{b.sal+=m.cant;if(m.fecha>b.ls){b.ls=m.fecha;b.lp=m.persona}}}
   const rows=Object.entries(by).map(([p,b])=>({p,n:DB.prods[p]?.nombre||p,...b,tot:b.ent-b.sal})).filter(r=>r.n.toLowerCase().includes(q)).sort((a,b)=>a.n.localeCompare(b.n));
   $('sTab').innerHTML='<thead><tr><th>Producto</th><th class="n">Entradas</th><th class="n">Salidas</th><th class="n">Total actual</th><th>Última entrada</th><th>Última salida</th><th>Entregado a</th></tr></thead><tbody>'+(rows.map(r=>`<tr><td>${esc(r.n)}</td><td class="n">${r.ent}</td><td class="n">${r.sal}</td><td class="n"><b style="color:${r.tot<=2?'var(--hot)':'inherit'}">${r.tot}</b>${r.tot<=2?' <span class="pill p-red">Bajo</span>':''}</td><td>${fmtS(r.le)}</td><td>${fmtS(r.ls)}</td><td>${esc(r.lp)}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">Sin productos.</td></tr>')+'</tbody>';
-  $('sMov').innerHTML='<thead><tr><th>Fecha</th><th>Movimiento</th><th>Producto</th><th class="n">Cantidad</th><th>Persona</th><th>Registró</th></tr></thead><tbody>'+mv.filter(m=>(DB.prods[m.prod]?.nombre||'').toLowerCase().includes(q)).sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(m=>`<tr class="click" data-sm="${esc(m.id)}"><td>${fmtS(m.fecha)}</td><td><span class="pill ${m.tipo==='entrada'?'p-ok':'p-amb'}">${m.tipo==='entrada'?'Entrada':'Salida'}</span></td><td>${esc(DB.prods[m.prod]?.nombre||m.prod)}</td><td class="n">${m.cant}</td><td>${esc(m.persona)}</td><td>${esc(nm(m.by))}</td></tr>`).join('')+'</tbody>'}
+  $('sMov').innerHTML='<thead><tr><th>Fecha</th><th>Movimiento</th><th>Producto</th><th class="n">Cantidad</th><th>Persona</th><th>Registró</th></tr></thead><tbody>'+mv.filter(m=>(DB.prods[m.prod]?.nombre||'').toLowerCase().includes(q)).sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(m=>`<tr class="click" data-sm="${esc(m.id)}"><td>${fmtS(m.fecha)}</td><td><span class="pill ${m.tipo==='entrada'?'p-ok':'p-amb'}">${m.tipo==='entrada'?'Entrada':'Salida'}</span></td><td>${esc(DB.prods[m.prod]?.nombre||m.prod)}</td><td class="n">${esc(m.cant)}</td><td>${esc(m.persona)}</td><td>${esc(nm(m.by))}</td></tr>`).join('')+'</tbody>'}
 function openStock(id,tipo){if(!id&&tipo==='entrada'&&!isGen()){toast('Las entradas de stock solo las registra el administrador general.');return}const s=id?DB.stock[id]:{tipo,fecha:TODAY,cant:1,prod:Object.keys(DB.prods)[0]};tipo=s.tipo;
   openForm(tipo==='entrada'?'Entrada de material':'Salida de material',[{k:'prod',l:'Producto',t:'select',w:1,o:prods().map(p=>[p.id,p.nombre])},{k:'cant',l:'Cantidad',t:'number',req:1},{k:'fecha',l:tipo==='entrada'?'Fecha de entrada':'Fecha de salida',t:'date',req:1},{k:'persona',l:tipo==='entrada'?'Proveedor / quién lo recibió':'Persona a quien se entrega',w:1,req:1},...(tipo==='salida'?[{k:'folio',l:'Folio de la cita donde se usa',list:'dl_fol'},{k:'_f',t:'html',h:`<datalist id="dl_fol">${Object.values(DB.citas).filter(c=>c.folio&&c.fecha>=ymd(new Date(Date.now()-30*864e5))).map(c=>`<option value="${esc(c.folio)}">${esc(c.cliente)}</option>`).join('')}</datalist>`}]:[]),{k:'notas',l:'Notas',t:'area'}],s,
     o=>{if(!o.cant||o.cant<0){toast('Cantidad inválida');return false}o.tipo=tipo;
-      if(!id&&tipo==='salida'&&!isGen()){const okF=o.folio&&Object.values(DB.citas).some(c=>c.folio===o.folio.trim());if(!okF)alerta('stock',`${nm(me)} sacó ${o.cant} × ${(DB.prods[o.prod]?.nombre||'').slice(0,40)} para ${o.persona} sin ligarlo a una cita.`,'','stock')}
-      put('stock',id,o,(tipo==='entrada'?'Entrada ':'Salida ')+o.cant+' × '+(DB.prods[o.prod]?.nombre||'').slice(0,30));toast('Movimiento guardado')},id?()=>del('stock',id,'Movimiento de stock'):null)}
+      let sin=false;if(!id&&tipo==='salida'&&!isGen()){const okF=o.folio&&Object.values(DB.citas).some(c=>c.folio===o.folio.trim());sin=!okF}
+      const nid=put('stock',id,o,(tipo==='entrada'?'Entrada ':'Salida ')+o.cant+' × '+(DB.prods[o.prod]?.nombre||'').slice(0,30));if(sin)alerta('stock',`${nm(me)} sacó ${o.cant} × ${(DB.prods[o.prod]?.nombre||'').slice(0,40)} para ${o.persona} sin ligarlo a una cita.`,nid,'stock');toast('Movimiento guardado')},id?()=>del('stock',id,'Movimiento de stock'):null)}
 $('bEnt').onclick=()=>openStock(null,'entrada');$('bSal').onclick=()=>openStock(null,'salida');$('sQ').addEventListener('input',rStock);
 $('sMov').addEventListener('click',e=>{const r=e.target.closest('[data-sm]');if(r)openStock(r.dataset.sm)});
 
 /* ===================== DEUDORES ===================== */
-function rDeu(){const ven=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(q=>q.estado==='Cerrada'&&sucOk(q));
+/* al entrar solo se cargan 13 meses; lo más viejo se trae cuando se necesita */
+let OLD='';const CORTE=()=>ymd(new Date(Date.now()-400*864e5));
+async function loadOld(){if(OLD||!isAdmin())return;OLD='cargando';const yo=me;
+  try{for(const c of['cots','movs']){const q=await getDocsFromServer(query(collection(fs,c),where('fecha','<',CORTE())));if(me!==yo)return;q.forEach(d=>{DB[c][d.id]=d.data()})}OLD='listo'}
+  catch(e){console.error('viejos',e);OLD='error'}persist()}
+function rDeu(){loadOld();$('dOld').textContent=OLD==='cargando'?'Cargando ventas de hace más de 13 meses…':OLD==='error'?'No se pudieron cargar las ventas de hace más de 13 meses: revisa tu internet y vuelve a entrar a esta pestaña.':'';const ven=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(q=>q.estado==='Cerrada'&&sucOk(q));
   const ing=movs().filter(m=>m.tipo==='ingreso');
   const rows=ven.map(q=>{const pag=ing.filter(m=>m.ref===q.id||(!m.ref&&m.concepto?.includes(q.folio))).reduce((s,m)=>s+m.monto,0);return{...q,pag,saldo:q.total-pag,dias:daysBetween(q.cerradaEn||q.fecha,TODAY)}}).filter(r=>r.saldo>0.5).sort((a,b)=>b.saldo-a.saldo);
   const tot=rows.reduce((s,r)=>s+r.saldo,0);
@@ -599,7 +629,7 @@ function rMant(){const q=$('mQ').value.trim().toLowerCase();const all=Object.ent
   const F=[['','Todos'],['Vencido','Vencidos'],['Próximo','Próximos 30 días'],['Al día','Al día'],...Object.keys(EQF).map(k=>[k,k])];
   $('mChips').innerHTML=F.map(([k,l])=>`<button type="button" data-mf="${esc(k)}" aria-pressed="${mFil===k}">${l}</button>`).join('');
   const rows=all.filter(e=>(!mFil||eqSt(e)[0]===mFil||e.equipo===mFil)&&(e.cliente+' '+e.descripcion).toLowerCase().includes(q)).sort((a,b)=>a.proximo.localeCompare(b.proximo));
-  $('mTab').innerHTML='<thead><tr><th>Cliente</th><th>Equipo</th><th>Instalado</th><th>Último servicio</th><th>Próximo</th><th>Estado</th><th>Último aviso</th><th></th></tr></thead><tbody>'+(rows.map(e=>{const[s,c,d]=eqSt(e);const u=waMsg(e);return`<tr><td><b>${esc(e.cliente)}</b><br><span class="note" style="margin:0">${esc(e.telefono||'')}</span></td><td>${esc(e.equipo)}<br><span class="note" style="margin:0">${esc(e.descripcion)}</span></td><td>${fmtS(e.fechaInst)}</td><td>${fmtS(e.ultimo)}</td><td><b>${fmtS(e.proximo)}</b><br><span class="note" style="margin:0">cada ${e.frecuencia} meses</span></td><td><span class="pill ${c}">${s}</span></td><td>${e.avisado?fmtS(e.avisado):'—'}</td><td>${u?`<a class="sm" style="color:#1f9d55;font-weight:700;font-size:13px" href="${esc(u)}" target="_blank" rel="noopener" data-avis="${esc(e.id)}">Avisar</a> `:''}<button type="button" class="sm" data-agm="${esc(e.id)}">Agendar</button> <button type="button" class="sm" data-svm="${esc(e.id)}">Servicio hecho</button> <button type="button" class="sm" data-edm="${esc(e.id)}">Ver</button></td></tr>`}).join('')||'<tr><td colspan="8" class="empty">Sin equipos.</td></tr>')+'</tbody>'}
+  $('mTab').innerHTML='<thead><tr><th>Cliente</th><th>Equipo</th><th>Instalado</th><th>Último servicio</th><th>Próximo</th><th>Estado</th><th>Último aviso</th><th></th></tr></thead><tbody>'+(rows.map(e=>{const[s,c,d]=eqSt(e);const u=waMsg(e);return`<tr><td><b>${esc(e.cliente)}</b><br><span class="note" style="margin:0">${esc(e.telefono||'')}</span></td><td>${esc(e.equipo)}<br><span class="note" style="margin:0">${esc(e.descripcion)}</span></td><td>${fmtS(e.fechaInst)}</td><td>${fmtS(e.ultimo)}</td><td><b>${fmtS(e.proximo)}</b><br><span class="note" style="margin:0">cada ${esc(e.frecuencia)} meses</span></td><td><span class="pill ${c}">${s}</span></td><td>${e.avisado?fmtS(e.avisado):'—'}</td><td>${u?`<a class="sm" style="color:#1f9d55;font-weight:700;font-size:13px" href="${esc(u)}" target="_blank" rel="noopener" data-avis="${esc(e.id)}">Avisar</a> `:''}<button type="button" class="sm" data-agm="${esc(e.id)}">Agendar</button> <button type="button" class="sm" data-svm="${esc(e.id)}">Servicio hecho</button> <button type="button" class="sm" data-edm="${esc(e.id)}">Ver</button></td></tr>`}).join('')||'<tr><td colspan="8" class="empty">Sin equipos.</td></tr>')+'</tbody>'}
 $('mQ').addEventListener('input',rMant);
 $('mChips').addEventListener('click',e=>{const b=e.target.closest('[data-mf]');if(b){mFil=b.dataset.mf;rMant()}});
 $('t-mant').addEventListener('click',e=>{
@@ -632,25 +662,50 @@ const isAdminEmail=e=>ADMINS.map(x=>x.toLowerCase()).includes((e||'').toLowerCas
 let started=false,booted=false;
 let roleNow='';
 function listen(){
-  stopAll();const adm=isAdmin(),gen=isGen();roleNow=USERS[me]?.r;
+  stopAll();const adm=isAdmin(),gen=isGen();roleNow=USERS[me]?.r;OLD='';mOk=false;for(const o of[R0,M])for(const k in o)delete o[k];
   unsubs.push(onSnapshot(collection(fs,'usuarios'),q=>{for(const k in USERS)delete USERS[k];q.forEach(d=>{const u=d.data();USERS[d.id]={n:u.n||u.email,r:u.r||'operativo',aprobado:!!u.aprobado,email:u.email,suc:u.suc||'',slot:u.slot||'',bajaEn:u.bajaEn||0}});
     const mine=USERS[me];if(mine&&mine.aprobado&&mine.r!==roleNow){booted=false;for(const c of COLS)DB[c]={};listen();return}if(mine&&!mine.aprobado&&!isAdminEmail(auth.currentUser?.email)){gate();return}setWho();if(booted)route();if($('tdlg').open)drawTeam()},e=>{console.error(e);if(e.code==='permission-denied'){stopAll();gate()}}));
   /* para no pasar el límite gratuito de lecturas: oficina y dueño cargan 6 meses de agenda, 13 de dinero y cotizaciones */
   const d0=Date.now(),since=n=>ymd(new Date(d0-n*864e5));
-  const src=adm?[['citas',[where('fms','>=',d0-183*864e5)]],['prods'],['cots',[where('fecha','>=',since(400))]],['stock'],['cfe'],['equipos'],['movs',[where('fecha','>=',since(400))]]]
+  const src=adm?[['citas',[where('fms','>=',d0-183*864e5)]],['prods'],['cots',[where('fecha','>=',since(400))]],['stock'],['cfe'],['equipos'],['movs',[where('fecha','>=',since(400))]],...(V2?[['montos',[where('fms','>=',d0-243*864e5)]]]:[])]
     :[['citas',[where('fms','>=',d0-TWIN[0]*864e5),where('fms','<=',d0+TWIN[1]*864e5)]],['prods'],['stock'],['movs',[where('createdBy','==',me)]]];
   const got=new Set();
-  src.forEach(([c,w],i)=>unsubs.push(onSnapshot(w?query(collection(fs,c),...w):collection(fs,c),q=>{q.docChanges().forEach(ch=>{if(ch.type==='removed')delete DB[c][ch.doc.id];else DB[c][ch.doc.id]=ch.doc.data()});
-    got.add(i);if(got.size===src.length)firstLoad();if(c==='citas')reconcile();persist()},e=>{console.error(c,e);toast('Sin acceso a '+c)})));
+  src.forEach(([c,w],i)=>unsubs.push(onSnapshot(w?query(collection(fs,c),...w):collection(fs,c),q=>{q.docChanges().forEach(ch=>{const id=ch.doc.id,x=ch.type==='removed'?null:ch.doc.data();
+      if(c==='montos'){if(x)M[id]=x;else delete M[id];if(DB.citas[id]&&R0[id])DB.citas[id]=conMontos(id,R0[id])}
+      else if(c==='citas'){if(x){R0[id]=x;DB.citas[id]=conMontos(id,x)}else{delete R0[id];delete DB.citas[id]}}
+      else if(x)DB[c][id]=x;else delete DB[c][id]});
+    if(c==='montos')mOk=true;
+    got.add(i);if(got.size===src.length)firstLoad();if(c==='citas')reconcile();if(booted){migrar();auditar()}persist()},e=>{console.error(c,e);toast('Sin acceso a '+c)})));
   for(const c of gen?['hist','histA']:adm?['hist']:[])unsubs.push(onSnapshot(query(collection(fs,c),orderBy('at','desc'),limit(200)),q=>{q.docChanges().forEach(ch=>{if(ch.type==='removed')delete DB.hist[ch.doc.id];else DB.hist[ch.doc.id]=ch.doc.data()});persist()},e=>console.error(c,e)));
-  ALR={};ACC={};let first=true;
-  if(adm)unsubs.push(onSnapshot(query(collection(fs,'alertas'),orderBy('at','desc'),limit(300)),q=>{q.docChanges().forEach(ch=>{if(ch.type==='removed')delete ALR[ch.doc.id];else{ALR[ch.doc.id]=ch.doc.data();if(!first&&ch.type==='added'&&ch.doc.data().by!==me)toast('⚠ Alerta: '+ch.doc.data().txt)}});first=false;rAlerts()},e=>console.error('alertas',e)));
+  ALR={};ACC={};alrOk=false;aud.clear();mig.clear();let first=true;
+  if(adm)unsubs.push(onSnapshot(query(collection(fs,'alertas'),orderBy('at','desc'),limit(300)),q=>{q.docChanges().forEach(ch=>{if(ch.type==='removed')delete ALR[ch.doc.id];else{ALR[ch.doc.id]=ch.doc.data();if(!first&&ch.type==='added'&&ch.doc.data().by!==me)toast('⚠ Alerta: '+ch.doc.data().txt)}});first=false;alrOk=true;auditar();rAlerts()},e=>console.error('alertas',e)));
   if(gen)unsubs.push(onSnapshot(query(collection(fs,'accesos'),orderBy('ms','desc'),limit(60)),q=>{q.docChanges().forEach(ch=>{ACC[ch.doc.id]=ch.doc.data()});rAlerts()},e=>console.error('accesos',e)));
   $('bAlr').hidden=!adm;$('bHist').hidden=!adm;
 }
 let recT=0;function reconcile(){if(!isAdmin()||!booted)return;clearTimeout(recT);recT=setTimeout(()=>{for(const[id,c]of Object.entries(DB.citas)){if(c.estado!=='Terminado')continue;
   if(c.tipo==='Instalación')eqFromCita(id,true);else if(c.equipoRef&&DB.equipos[c.equipoRef])servDone(c.equipoRef,c.fecha,c.tipo,c.detalle||c.notas||c.servicio,id,true)}},1500)}
-function firstLoad(){if(booted)return;booted=true;setTimeout(reconcile,500);
+/* pasa los montos de las citas a su lugar aparte, donde el técnico no los puede leer */
+const mig=new Set();let migT=0;
+function migrar(){if(!V2||!isAdmin()||!mOk)return;clearTimeout(migT);migT=setTimeout(async()=>{if(!V2||!isAdmin()||!mOk)return;
+  for(const[id,c]of Object.entries(R0)){if(mig.has(id)||!AMT.some(k=>(c[k]??'')!==''))continue;mig.add(id);
+    const rec={...conMontos(id,c),updatedBy:me,updatedAt:Date.now()};if(!rec.fms&&rec.fecha)rec.fms=fms(rec.fecha);
+    if(!await wrH('citas',id,rec,{mod:'agenda',ref:id,label:c.cliente||'',by:me,accion:'proteger',cambios:[]}).p)return}},1500)}
+/* revisión automática desde la sesión del general: encuentra lo que alguien haya registrado brincándose los avisos de la pantalla */
+let audT=0,alrOk=false;const aud=new Set();
+function auditar(){if(!isGen()||!alrOk)return;clearTimeout(audT);audT=setTimeout(()=>{if(!isGen())return;const d0=Date.now()-30*864e5;
+  const emp=x=>USERS[x]&&USERS[x].r!=='general';const L=Object.values(ALR);const ya=(ref,t)=>L.some(a=>a.ref===ref&&a.tipo===t);
+  const av=(tipo,txt,ref,col)=>{const id=('auto-'+tipo+'-'+ref).slice(0,80);if(aud.has(id)||ALR[id]||ya(ref,tipo))return;aud.add(id);
+    getDocFromServer(doc(fs,'alertas',id)).then(d=>{if(!d.exists())alerta(tipo,'Revisión automática: '+txt,ref,col,{auto:true},id)}).catch(()=>{})};
+  for(const[id,q]of Object.entries(DB.cots)){if(!(q.updatedAt>d0)||!emp(q.updatedBy))continue;const it=q.items||[];
+    const low=it.filter(i=>{const p=DB.prods[i.id];return p&&i.precio<p.precio*0.9&&!(p.updatedAt>q.updatedAt)});
+    if(low.length)av('descuento',`la cotización ${q.folio||''} de ${q.cliente||''} (${nm(q.updatedBy)}) tiene precios más de 10% abajo de lista.`,id,'cots');
+    if(q.estado!=='Cerrada'&&Math.abs(q.total-it.reduce((s,i)=>s+i.precio*i.cant,0))>1)av('descuento',`el total de la cotización ${q.folio||''} de ${q.cliente||''} (${nm(q.updatedBy)}) no coincide con sus conceptos.`,id,'cots')}
+  const fot={};for(const[id,m]of Object.entries(DB.movs).sort((a,b)=>(a[1].createdAt||0)-(b[1].createdAt||0))){for(const e of m.ev||[]){if(!e.fid)continue;
+      if(fot[e.fid]&&m.createdAt>d0&&emp(m.createdBy))av('foto',`${nm(m.createdBy)} usó la misma foto de ticket en dos gastos; el segundo es de ${money(m.monto)}.`,id,'movs');fot[e.fid]=1}
+    if(m.createdAt>d0&&emp(m.createdBy)&&m.fecha&&Math.abs(daysBetween(m.fecha,ymd(new Date(m.createdAt))))>3)av('fecha',`${nm(m.createdBy)} registró un ${m.tipo} de ${money(m.monto)} con fecha ${fmtD(m.fecha)}, distinta al día en que lo capturó.`,id,'movs')}
+  for(const[id,x]of Object.entries(DB.stock))if(x.tipo==='salida'&&x.createdAt>d0&&emp(x.createdBy)&&!Object.values(DB.citas).some(c=>c.folio&&c.folio===String(x.folio||'').trim()))
+    av('stock',`${nm(x.createdBy)} sacó ${x.cant} × ${(DB.prods[x.prod]?.nombre||'').slice(0,40)} sin ligarlo a una cita.`,id,'stock')},6000)}
+function firstLoad(){if(booted)return;booted=true;setTimeout(reconcile,500);migrar();auditar();bkBadge();
   if(isGen()&&!Object.keys(DB.prods).length){const P=sample().prods||{};for(const[k,p]of Object.entries(P)){const{updatedBy,updatedAt,createdBy,createdAt,...rest}=p;put('prods',k,rest,(p.nombre||'').slice(0,40))}}
   route();
 }
@@ -675,8 +730,9 @@ async function gate(){const u=auth.currentUser;if(!u){stopAll();me=null;sv('vLog
     for(const c of COLS)DB[c]={};for(const k in PH)delete PH[k];
     /* cuenta dada de baja: se borra la copia de datos guardada en este teléfono */
     terminate(fs).then(()=>clearIndexedDbPersistence(fs)).catch(e=>console.error('limpiar',e));return}
-  await logAccess(u);
-  sv('vApp');setWho();if(!started){started=true;setInterval(()=>tab==='agenda'&&rAgenda(),60000)}
+  /* con mala señal no se queda esperando */
+  await Promise.race([Promise.all([logAccess(u),probeV2()]),new Promise(r=>setTimeout(r,6000))]);if(auth.currentUser?.uid!==u.uid)return;
+  sv('vApp');setWho();if(!started){started=true;setInterval(()=>tab==='agenda'&&rAgenda(),60000);setInterval(async()=>{if(me&&!V2&&auth.currentUser&&await probeV2())listen()},120000)}
   booted=false;listen();
 }
 onAuthStateChanged(auth,()=>gate());
@@ -702,7 +758,7 @@ const userOf=u=>(u.email||'').endsWith('@'+DOMINIO)?u.email.split('@')[0]:u.emai
 function drawTeam(){const by={};for(const[k,u]of Object.entries(USERS))if(u.aprobado&&u.slot)by[u.slot]=[k,u];
   $('tList').innerHTML=SLOTS.map(([sl,r,l])=>{const x=by[sl];return`<tr><td><b>${l}</b><br><small>${esc(ROLN[r])}</small></td>
   <td>${x?`<b>${esc(x[1].n)}</b><br><small>Usuario: ${esc(userOf(x[1]))}</small>`:'<span class="note" style="margin:0">Libre</span>'}</td>
-  <td>${sl==='general'?'<small>Fijo</small>':x?`<button type="button" class="ghost sm" data-baja="${x[0]}">Dar de baja</button>`:`<button type="button" class="pri sm" data-alta="${sl}">Dar de alta</button>`}</td></tr>`}).join('');
+  <td>${sl==='general'?'<small>Fijo</small>':x?`<button type="button" class="ghost sm" data-baja="${esc(x[0])}">Dar de baja</button>`:`<button type="button" class="pri sm" data-alta="${sl}">Dar de alta</button>`}</td></tr>`}).join('');
   const bajas=Object.entries(USERS).filter(([k,u])=>!u.aprobado);
   $('tBajas').innerHTML=bajas.length?'<h3 class="sub">Cuentas dadas de baja</h3><ul class="log">'+bajas.map(([k,u])=>`<li><b>${esc(u.n)}</b> · ${esc(ROLN[u.r]||'')} · usuario ${esc(userOf(u))}${u.bajaEn?' · baja '+esc(ago(u.bajaEn)):''}</li>`).join('')+'</ul><p class="note">Ya no pueden entrar ni ver nada. Lo que registraron sigue en el historial con su nombre.</p>':'';
   const n=Object.keys(by).length;$('tCount').textContent=n+' de 9 lugares ocupados';}
@@ -721,13 +777,16 @@ $('tList').onclick=e=>{const al=e.target.closest('[data-alta]'),bj=e.target.clos
   if(bj){const u=USERS[bj.dataset.baja];if(confirm('¿Dar de baja a '+u.n+'? Ya no podrá entrar ni ver nada, y su lugar queda libre.'))setDoc(doc(fs,'usuarios',bj.dataset.baja),{aprobado:false,slot:'',bajaEn:Date.now(),bajaPor:me},{merge:true}).then(()=>toast('Cuenta dada de baja')).catch(()=>toast('No se pudo dar de baja'))}};
 /* alertas */
 let ALR={},ACC={},aFil='nuevas';
-const AT={bloqueado:'Intento bloqueado',borrar:'Pide borrar',dinero:'Cambio de montos',descuento:'Descuento / precio bajo',venta:'Venta',stock:'Material sin cita',fecha:'Fecha distinta',horario:'Fuera de horario'};
-function rAlerts(){const L=Object.entries(ALR).map(([id,a])=>({...a,id}));const nv=L.filter(a=>!a.visto&&a.by!==me).length;$('nAlr').hidden=!nv;$('nAlr').textContent=nv;if($('adlg').open)drawAlerts()}
+const AT={bloqueado:'Intento bloqueado',borrar:'Pide borrar',dinero:'Cambio de montos',descuento:'Descuento / precio bajo',venta:'Venta',stock:'Material sin cita',fecha:'Fecha distinta',horario:'Fuera de horario',foto:'Foto repetida'};
+function rAlerts(){const L=Object.entries(ALR).map(([id,a])=>({...a,id}));const nv=L.filter(a=>!a.visto&&(a.by!==me||a.auto)).length;$('nAlr').hidden=!nv;$('nAlr').textContent=nv;if($('adlg').open)drawAlerts()}
+/* cifras comprobadas por el servidor, no por quien hizo el cambio */
+const alrDet=a=>{const o=[];if('de'in a&&a.de!==a.a)o.push('Total: '+money(a.de)+' → '+money(a.a));if('deV'in a&&a.deV!==a.aV)o.push('Vendedor: '+nm(a.deV)+' → '+nm(a.aV));
+  if(Array.isArray(a.antes)&&Array.isArray(a.despues))['Costo','Anticipo','Finiquito'].forEach((l,i)=>{if(a.antes[i]!==a.despues[i])o.push(l+': '+money(a.antes[i])+' → '+money(a.despues[i]))});return o.length?'<br><b>'+esc(o.join(' · '))+'</b>':''};
 function drawAlerts(){const L=Object.entries(ALR).map(([id,a])=>({...a,id})).filter(a=>aFil==='todas'||!a.visto).sort((a,b)=>b.at-a.at);
   $('aChips').innerHTML=[['nuevas','Sin revisar'],['todas','Todas']].map(([k,l])=>`<button type="button" data-af="${k}" aria-pressed="${aFil===k}">${l}</button>`).join('');
-  $('aList').innerHTML=L.map(a=>`<li class="${a.visto?'':'anew'}"><span class="pill ${a.tipo==='bloqueado'||a.tipo==='borrar'?'p-red':'p-amb'}">${esc(AT[a.tipo]||a.tipo)}</span> ${esc(a.txt)}<br><small>${esc(ago(a.at))}${a.visto?' · revisada por '+esc(nm(a.vistoPor)):''}</small>
-    ${isGen()&&a.tipo==='borrar'&&a.pendiente?`<div class="arow"><button type="button" class="danger sm" data-adel="${a.id}">Sí, borrar</button><button type="button" class="sm" data-ano="${a.id}">No borrar</button></div>`:''}
-    ${isGen()&&!a.visto&&!(a.tipo==='borrar'&&a.pendiente)?`<div class="arow"><button type="button" class="sm" data-aok="${a.id}">Marcar revisada</button></div>`:''}</li>`).join('')||'<li>Sin alertas. Todo en orden.</li>';
+  $('aList').innerHTML=L.map(a=>`<li class="${a.visto?'':'anew'}"><span class="pill ${a.tipo==='bloqueado'||a.tipo==='borrar'?'p-red':'p-amb'}">${esc(AT[a.tipo]||a.tipo)}</span> ${esc(a.txt)}${alrDet(a)}<br><small>${esc(ago(a.at))}${a.visto?' · revisada por '+esc(nm(a.vistoPor)):''}</small>
+    ${isGen()&&a.tipo==='borrar'&&a.pendiente?`<div class="arow"><button type="button" class="danger sm" data-adel="${esc(a.id)}">Sí, borrar</button><button type="button" class="sm" data-ano="${esc(a.id)}">No borrar</button></div>`:''}
+    ${isGen()&&!a.visto&&!(a.tipo==='borrar'&&a.pendiente)?`<div class="arow"><button type="button" class="sm" data-aok="${esc(a.id)}">Marcar revisada</button></div>`:''}</li>`).join('')||'<li>Sin alertas. Todo en orden.</li>';
   $('aAcc').parentElement.hidden=!isGen();
   if(isGen())$('aAcc').innerHTML=Object.values(ACC).sort((a,b)=>b.ms-a.ms).slice(0,40).map(x=>`<li><b>${esc(x.n||nm(x.by))}</b> entró ${esc(ago(x.at?.toMillis?.()||x.ms))} · ${esc(x.disp||'')}</li>`).join('')||'<li>Sin registros.</li>'}
 $('bAlr').onclick=()=>{drawAlerts();$('adlg').showModal()};$('aX').onclick=()=>$('adlg').close();
@@ -736,4 +795,45 @@ $('adlg').addEventListener('click',e=>{const f=e.target.closest('[data-af]');if(
   const ok=e.target.closest('[data-aok]');if(ok)done(ok.dataset.aok);
   const no=e.target.closest('[data-ano]');if(no)done(no.dataset.ano,{pendiente:false,resultado:'rechazado'});
   const dl=e.target.closest('[data-adel]');if(dl){const a=ALR[dl.dataset.adel];if(a&&DB[a.col]?.[a.ref]){del(a.col,a.ref,(a.txt.match(/"([^"]*)"/)||[])[1]||'');done(dl.dataset.adel,{pendiente:false,resultado:'borrado'});toast('Borrado')}else{done(dl.dataset.adel,{pendiente:false,resultado:'ya no existía'});toast('Ese registro ya no existe')}}});
+/* ---------- respaldo (solo administrador general) ---------- */
+const BK=['citas','montos','cots','movs','prods','stock','cfe','equipos','usuarios','alertas','hist','histA'];
+const BKR={citas:'Cita',cots:'Cotización',movs:'Ingreso/egreso',prods:'Producto',stock:'Stock',cfe:'Trámite CFE',equipos:'Mantenimiento',fotos:'Foto'};
+let bkBusy=false;
+const bkDays=()=>{const t=store.get('sic-bk',0);return t?Math.floor((Date.now()-t)/864e5):null};
+function bkBadge(){const d=bkDays();$('nBk').hidden=!isGen()||(d!==null&&d<7);$('bkLast').textContent=d===null?'En este equipo todavía no has descargado ningún respaldo.':'Último respaldo en este equipo: '+(d===0?'hoy':'hace '+d+(d===1?' día':' días'))+'.'}
+function saveFile(name,parts){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/json'}));a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+/* lee una colección completa del servidor, por páginas */
+async function* pages(c,n){let last=null;for(;;){const q=await getDocsFromServer(query(collection(fs,c),orderBy(documentId()),...(last?[startAfter(last)]:[]),limit(n)));if(q.docs.length)yield q.docs;if(q.docs.length<n)return;last=q.docs[q.docs.length-1]}}
+const bkHead=t=>`{"app":"SICOL","tipo":"${t}","fecha":"${new Date(Date.now()).toISOString()}","cols":{`;
+async function bkRun(f){if(bkBusy)return;bkBusy=true;for(const b of['bkGo','bkFot','bkRes'])$(b).disabled=true;try{await f()}catch(e){console.error('respaldo',e);$('bkMsg').textContent='No se pudo terminar: '+(e.code==='permission-denied'?'no tienes permiso.':e.code==='resource-exhausted'?'se acabó el límite gratuito de hoy; intenta mañana.':'revisa tu internet e intenta otra vez.')+' No se guardó ningún archivo incompleto.'}finally{bkBusy=false;for(const b of['bkGo','bkFot','bkRes'])$(b).disabled=false}}
+$('bBk').onclick=()=>{bkBadge();$('bkMsg').textContent='';$('bkList').innerHTML='';$('bdlg').showModal()};$('bkX').onclick=()=>$('bdlg').close();
+$('bkGo').onclick=()=>bkRun(async()=>{const parts=[bkHead('datos')];let n=0,fc=0;
+  for(const c of BK){if(c==='montos'&&!V2)continue;$('bkMsg').textContent='Leyendo '+c+'…';parts.push((fc++?',':'')+JSON.stringify(c)+':{');let k=0;
+    for await(const ds of pages(c,500))for(const d of ds){parts.push((k++?',':'')+JSON.stringify(d.id)+':'+JSON.stringify(d.data()));n++}parts.push('}')}
+  parts.push('}}');saveFile('sicol-respaldo-'+ymd(new Date())+'.json',parts);store.set('sic-bk',Date.now());bkBadge();$('bkMsg').textContent='Listo: '+n+' registros descargados. Guarda el archivo en un lugar seguro, porque trae datos de clientes.'});
+$('bkFot').onclick=()=>bkRun(async()=>{let parts=[],k=0,n=0,f=0;const out=()=>{f++;saveFile('sicol-fotos-'+ymd(new Date())+'-'+f+'.json',[bkHead('fotos')+'"fotos":{',...parts,'}}}']);parts=[];k=0};
+  for await(const ds of pages('fotos',50)){for(const d of ds){parts.push((k++?',':'')+JSON.stringify(d.id)+':'+JSON.stringify(d.data()));n++}$('bkMsg').textContent='Leyendo fotos: '+n+'…';if(k>=400)out()}
+  if(k)out();$('bkMsg').textContent=n?'Listo: '+n+' fotos en '+f+(f===1?' archivo.':' archivos.'):'Todavía no hay fotos.'});
+/* recuperar: solo agrega lo que ya no existe; nunca pisa lo que hay */
+let bkMiss=[];
+$('bkRes').onclick=()=>$('bkFile').click();
+$('bkFile').onchange=e=>{const file=e.target.files[0];e.target.value='';if(!file)return;bkRun(async()=>{$('bkList').innerHTML='';
+  if(!V2){$('bkMsg').textContent='Para recuperar primero hay que publicar las reglas nuevas en Firebase.';return}
+  let B;try{B=JSON.parse(await file.text())}catch{B=null}if(B?.app!=='SICOL'||!B.cols){$('bkMsg').textContent='Ese archivo no es un respaldo de SICOL.';return}
+  $('bkMsg').textContent='Comparando con lo que hay ahora…';bkMiss=[];
+  for(const c of Object.keys(BKR)){const X=B.cols[c];if(!X)continue;const ids=new Set();
+    if(c==='fotos'){for(const id of Object.keys(X))if((await getDocFromServer(doc(fs,c,id))).exists())ids.add(id)}
+    else for await(const ds of pages(c,500))for(const d of ds)ids.add(d.id);
+    for(const[id,x]of Object.entries(X))if(!ids.has(id))bkMiss.push({c,id,x:c==='citas'?{...x,...Object.fromEntries(AMT.map(k=>[k,B.cols.montos?.[id]?.[k]??x[k]??'']))}:x})}
+  if(!bkMiss.length){$('bkMsg').textContent='No falta nada: todo lo del respaldo sigue en el sistema.';return}
+  $('bkMsg').textContent='Esto está en el respaldo del '+fmtD(ymd(new Date(B.fecha)))+' y ya no está en el sistema. Marca lo que quieras recuperar.';
+  $('bkList').innerHTML='<label class="ck"><input type="checkbox" id="bkAll"> Marcar todo</label>'+bkMiss.map((m,i)=>`<label class="ck"><input type="checkbox" data-bk="${i}"> <span class="pill">${BKR[m.c]}</span> ${esc(bkLab(m))}</label>`).join('')+'<button type="button" class="pri" id="bkDo">Recuperar lo marcado</button>'})};
+const bkLab=({c,x})=>c==='fotos'?'tomada '+ago(x.at||0):[x.cliente||x.proveedor||x.nombre||DB.prods[x.prod]?.nombre||'',x.folio||'',x.fecha?fmtS(x.fecha):'',c==='movs'?money(x.monto):c==='stock'?x.tipo+' '+x.cant:''].filter(Boolean).join(' · ').slice(0,140);
+$('bkList').addEventListener('click',e=>{if(e.target.id==='bkAll'){for(const x of $('bkList').querySelectorAll('[data-bk]'))x.checked=e.target.checked;return}
+  if(e.target.id!=='bkDo')return;const L=[...$('bkList').querySelectorAll('[data-bk]:checked')].map(x=>bkMiss[+x.dataset.bk]);if(!L.length){toast('Marca al menos uno');return}
+  bkRun(async()=>{let ok=0;$('bkList').innerHTML='';for(const m of L){let r;
+    if(m.c==='fotos')r=await setDoc(doc(fs,'fotos',m.id),m.x).then(()=>true).catch(e=>{console.error(e);return false});
+    else{const lab=bkLab(m),rec={...clean(m.x),updatedBy:me,updatedAt:Date.now()};if(!rec.createdBy)rec.createdBy=me;r=await wrH(m.c,m.id,rec,{mod:MODN[m.c],ref:m.id,label:lab,by:me,accion:'restaurar',cambios:[]}).p}
+    if(r)ok++;$('bkMsg').textContent='Recuperando '+ok+' de '+L.length+'…'}
+    $('bkMsg').textContent=ok===L.length?'Listo: se recuperaron '+ok+'.':'Se recuperaron '+ok+' de '+L.length+'. Los demás no se pudieron guardar.'})});
 }
