@@ -18,7 +18,7 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 
 ## Credenciales
 - Administrador general (correos en ADMINS): ve todo, incluidos totales, utilidad y gráficas de ingresos/egresos. Aprueba cuentas, da credenciales, corrige y borra.
-- Oficina (rol interno `admin`): todas las pestañas; ve y carga ingresos y egresos (lista completa) pero sin totales, utilidad ni gráficas. No corrige dinero ya guardado ni ventas cerradas, no cambia precios, no borra.
+- Oficina (rol interno `admin`): todas las pestañas; ve y carga ingresos y egresos (lista completa) pero sin totales, utilidad ni gráficas. No corrige dinero ya guardado ni ventas cerradas, da de alta productos (con alerta al general) pero no cambia precios ya guardados, no borra.
 - Stock: solo material que se compra fuera (paneles, inversores, pastillas). Entradas (compras y sobrantes) solo el general; salidas cualquiera. Cable y material del día va como gasto.
 - Técnico (rol interno `operativo`): solo Agenda (citas de 7 días atrás a 14 adelante, sin montos), Stock y "Mis gastos" (carga egresos con foto del ticket obligatoria; solo ve los suyos). No ve cotizador, ventas, CFE, bitácora de mantenimiento ni historial. El servidor no le entrega más citas que esa ventana, así que no puede bajar la lista de clientes.
 
@@ -30,6 +30,9 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 
 - El servidor exige la alerta, con cifras reales, para bajar una cotización, cambiarle el vendedor o cambiar montos ya puestos; y exige ticket propio en los gastos del técnico.
 - Revisión automática: la sesión del general busca precios bajos, totales que no cuadran, tickets repetidos, fechas raras y salidas sin cita.
+
+## PDF
+- pdf.js arma la cotización y la orden como archivo con vendor/jspdf.js 4.2.1 y vendor/jspdf-autotable.js 5.0.9. En teléfono se comparte con el PDF adjunto; en computadora se descarga y se abre el chat de WhatsApp.
 
 ## Respaldo
 - Botón Respaldo (solo general): descarga datos y fotos en .json y recupera lo que falte, sin pisar lo que existe. No hay respaldo automático.

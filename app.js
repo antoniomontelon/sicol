@@ -158,7 +158,7 @@ const mkAlr=(tipo,txt,ref,col,extra,id)=>({id:id||uid(),data:{tipo,txt,ref:ref||
 function alerta(...a){if(!me)return;const{id,data}=mkAlr(...a);setDoc(doc(fs,'alertas',id),clean(data)).catch(e=>console.error('alerta',e))}
 /* candados: qué puede cambiar cada quien (las reglas del servidor hacen lo mismo) */
 function lock(col,prev,rec){if(isGen())return'';
-  if(col==='prods')return'Solo el administrador general cambia precios y productos.';
+  if(col==='prods'&&(prev||!isAdmin()))return'Solo el administrador general cambia precios y productos ya guardados.';
   if(prev&&col==='movs')return'Un ingreso o egreso ya guardado solo lo corrige el administrador general.';
   if(prev&&col==='stock')return'Un movimiento de stock ya guardado solo lo corrige el administrador general.';
   if(prev&&col==='cots'&&prev.estado==='Cerrada')return'Esta venta ya está cerrada. Solo el administrador general la puede cambiar.';
@@ -196,6 +196,7 @@ function put(col,id,data,label,accion){
     if(cm.length)alr=mkAlr('dinero',`${nm(me)} cambió montos de la cita de ${rec.cliente}: `+cm.map(c=>c.campo+' de '+c.antes+' a '+(c.despues||'vacío')).join('; ')+'.',rid,col,{antes:AMT.map(k=>prev[k]??''),despues:AMT.map(k=>rec[k]??'')})}
   if(prev&&!isGen()&&col==='cots'){const baja=rec.total<prev.total,ven=rec.vendedor!==prev.vendedor;
     if(baja||ven)alr=mkAlr(baja?'descuento':'venta',`${nm(me)} cambió la cotización ${rec.folio||''} de ${rec.cliente}`+(rec.estado==='Cerrada'?' al registrar la venta':'')+'.',rid,col,{de:prev.total,a:rec.total,deV:prev.vendedor??'',aV:rec.vendedor??''})}
+  if(!prev&&!isGen()&&col==='prods')alr=mkAlr('producto',`${nm(me)} dio de alta el producto "${rec.nombre}" en ${money2(rec.precio)}.`,rid,col,{precio:rec.precio});
   if(alr)alr.data.at=now;
   DB[col][rid]=rec;const h={mod:MODN[col],ref:rid,label:label||'',by:me,at:now,accion:accion||(prev?'editar':'crear'),cambios};
   const{hid}=wrH(col,rid,rec,h,alr);DB.hist[hid]=h;
@@ -448,9 +449,9 @@ $('czItems').addEventListener('click',e=>{
         if(o.base){put('prods',p.id,{precio:o.precio},p.nombre.slice(0,40));delete cz.price[p.id]}else if(p.extra){const x=cz.extra.find(x=>x.id===p.id);x.precio=o.precio}else cz.price[p.id]=o.precio;
         rCz();toast('Precio actualizado')});return}
   if(e.target.closest('#czAdd')){
-    openForm('Agregar otro concepto',[{k:'nombre',l:'Descripción (como aparece en la cotización)',t:'area',req:1},{k:'cat',l:'Pestaña',t:'select',o:CATS},{k:'precio',l:'Precio unitario ($)',t:'number',req:1},{k:'cant',l:'Cantidad',t:'number'},...(isGen()?[{k:'base',l:'Guardarlo también en la base de productos para otras cotizaciones',t:'check',w:1}]:[])],{cat:czCat,cant:1},
+    openForm('Agregar otro concepto',[{k:'nombre',l:'Descripción (como aparece en la cotización)',t:'area',req:1},{k:'cat',l:'Pestaña',t:'select',o:CATS},{k:'precio',l:'Precio unitario ($)',t:'number',req:1},{k:'cant',l:'Cantidad',t:'number'},...(isAdmin()?[{k:'base',l:'Guardarlo también en la base de productos para otras cotizaciones',t:'check',w:1}]:[])],{cat:czCat,cant:1},
       o=>{if(!o.nombre||o.precio===''){toast('Falta descripción o precio');return false}
-        let id;if(o.base){id=put('prods',null,{cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio,unidad:'pieza',mult:0},o.nombre.slice(0,40))}else{id='x'+uid();cz.extra.push({id,cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio})}
+        let id;if(o.base){if(!(o.precio>0)){toast('Falta el precio');return false}id=put('prods',null,{cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio,unidad:'pieza',mult:0},o.nombre.slice(0,40))}else{id='x'+uid();cz.extra.push({id,cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio})}
         cz.qty[id]=+o.cant||1;czCat=o.cat;rCz();toast('Concepto agregado')})}
 });
 function czData(){const ls=czLines();return{cliente:$('czGen').checked?'Cliente general':$('czNom').value.trim()||'Cliente general',telefono:$('czGen').checked?'':$('czTel').value.trim(),direccion:$('czGen').checked?'':$('czDir').value.trim(),general:$('czGen').checked,vendedor:$('czVen').value,paneles:+$('czN').value||0,items:ls.map(({id,cat,nombre,precio,cant})=>({id,cat,nombre,precio,cant})),total:ls.reduce((s,l)=>s+l.precio*l.cant,0)}}
@@ -590,11 +591,11 @@ function openCfe(id){const c=id?DB.cfe[id]:{estatus:'Pendiente de trámite',fech
 $('bCfe').onclick=()=>openCfe(null);
 
 /* ===================== PRODUCTOS ===================== */
-function rProd(){$('pTab').innerHTML='<thead><tr><th>Categoría</th><th>Producto</th><th>Se cobra</th><th class="n">Precio</th></tr></thead><tbody>'+CATS.flatMap(cat=>prods().filter(p=>p.cat===cat).map(p=>`<tr class="click" data-pr="${esc(p.id)}"><td>${esc(p.cat)}</td><td>${esc(p.nombre)}</td><td>${p.unidad==='panel'?'Por panel':p.unidad==='kit'?'Por kit de '+(p.mult||16)+' paneles':'Por pieza'}</td><td class="n">${money2(p.precio)}</td></tr>`)).join('')+'</tbody>'}
+function rProd(){$('pTab').innerHTML='<thead><tr><th>Categoría</th><th>Producto</th><th>Se cobra</th><th class="n">Precio</th></tr></thead><tbody>'+CATS.flatMap(cat=>prods().filter(p=>p.cat===cat).map(p=>`<tr${isGen()?' class="click"':''} data-pr="${esc(p.id)}"><td>${esc(p.cat)}</td><td>${esc(p.nombre)}</td><td>${p.unidad==='panel'?'Por panel':p.unidad==='kit'?'Por kit de '+(p.mult||16)+' paneles':'Por pieza'}</td><td class="n">${money2(p.precio)}</td></tr>`)).join('')+'</tbody>'}
 function openProd(id){const p=id?DB.prods[id]:{cat:'Adicionales',unidad:'pieza',precio:0,mult:''};
   openForm(id?'Editar producto':'Nuevo producto',[{k:'cat',l:'Categoría',t:'select',o:CATS},{k:'precio',l:'Precio ($)',t:'number',req:1},{k:'nombre',l:'Descripción (como aparece en la cotización)',t:'area'},{k:'unidad',l:'Cómo se calcula la cantidad',t:'select',o:[['pieza','Por pieza (se escribe a mano)'],['panel','Por panel (cantidad = paneles × multiplicador)'],['kit','Por kit (1 kit cada N paneles)']]},{k:'mult',l:'Multiplicador o paneles por kit',t:'number'}],p,
-    o=>{if(!o.nombre){toast('Falta la descripción');return false}if(o.unidad==='pieza')o.mult=0;if(o.unidad==='panel'&&!o.mult)o.mult=1;if(o.unidad==='kit'&&!o.mult)o.mult=16;put('prods',id,o,o.nombre.slice(0,40));toast('Producto guardado')},id?()=>del('prods',id,p.nombre.slice(0,40)):null)}
-$('bProd').onclick=()=>openProd(null);$('pTab').addEventListener('click',e=>{const r=e.target.closest('[data-pr]');if(r)openProd(r.dataset.pr)});
+    o=>{if(!o.nombre){toast('Falta la descripción');return false}if(o.unidad==='pieza')o.mult=0;if(o.unidad==='panel'&&!o.mult)o.mult=1;if(!(o.precio>0)){toast('Falta el precio');return false}if(o.unidad==='kit'&&!o.mult)o.mult=16;if(put('prods',id,o,o.nombre.slice(0,40)))toast('Producto guardado')},id?()=>del('prods',id,p.nombre.slice(0,40)):null)}
+$('bProd').onclick=()=>openProd(null);$('pTab').addEventListener('click',e=>{const r=e.target.closest('[data-pr]');if(r&&isGen())openProd(r.dataset.pr)});
 
 /* ---------- hoja imprimible ---------- */
 let pdfDe=null;
@@ -803,7 +804,7 @@ $('tList').onclick=e=>{const al=e.target.closest('[data-alta]'),bj=e.target.clos
   if(bj){const u=USERS[bj.dataset.baja];if(confirm('¿Dar de baja a '+u.n+'? Ya no podrá entrar ni ver nada, y su lugar queda libre.'))setDoc(doc(fs,'usuarios',bj.dataset.baja),{aprobado:false,slot:'',bajaEn:Date.now(),bajaPor:me},{merge:true}).then(()=>toast('Cuenta dada de baja')).catch(()=>toast('No se pudo dar de baja'))}};
 /* alertas */
 let ALR={},ACC={},aFil='nuevas';
-const AT={bloqueado:'Intento bloqueado',borrar:'Pide borrar',dinero:'Cambio de montos',descuento:'Descuento / precio bajo',venta:'Venta',stock:'Material sin cita',fecha:'Fecha distinta',horario:'Fuera de horario',foto:'Foto repetida'};
+const AT={bloqueado:'Intento bloqueado',borrar:'Pide borrar',dinero:'Cambio de montos',descuento:'Descuento / precio bajo',venta:'Venta',stock:'Material sin cita',fecha:'Fecha distinta',horario:'Fuera de horario',foto:'Foto repetida',producto:'Producto nuevo'};
 function rAlerts(){const L=Object.entries(ALR).map(([id,a])=>({...a,id}));const nv=L.filter(a=>!a.visto&&(a.by!==me||a.auto)).length;$('nAlr').hidden=!nv;$('nAlr').textContent=nv;if($('adlg').open)drawAlerts()}
 /* cifras comprobadas por el servidor, no por quien hizo el cambio */
 const alrDet=a=>{const o=[];if('de'in a&&a.de!==a.a)o.push('Total: '+money(a.de)+' → '+money(a.a));if('deV'in a&&a.deV!==a.aV)o.push('Vendedor: '+nm(a.deV)+' → '+nm(a.aV));
