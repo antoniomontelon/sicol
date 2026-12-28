@@ -3,6 +3,7 @@ import {initializeApp} from './vendor/firebase-app.js';
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,sendPasswordResetEmail,updateProfile,sendEmailVerification,reload} from './vendor/firebase-auth.js';
 import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,onSnapshot,query,orderBy,limit,where,writeBatch,serverTimestamp,terminate,clearIndexedDbPersistence,connectFirestoreEmulator,getDocsFromServer,documentId,startAfter} from './vendor/firebase-firestore.js';
 import {connectAuthEmulator} from './vendor/firebase-auth.js';
+import {cargarPdf,pdfCotizacion,pdfOrden} from './pdf.js';
 {
 const $=i=>document.getElementById(i);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -157,7 +158,7 @@ const mkAlr=(tipo,txt,ref,col,extra,id)=>({id:id||uid(),data:{tipo,txt,ref:ref||
 function alerta(...a){if(!me)return;const{id,data}=mkAlr(...a);setDoc(doc(fs,'alertas',id),clean(data)).catch(e=>console.error('alerta',e))}
 /* candados: qué puede cambiar cada quien (las reglas del servidor hacen lo mismo) */
 function lock(col,prev,rec){if(isGen())return'';
-  if(col==='prods')return'Solo el administrador general cambia precios y productos.';
+  if(col==='prods'&&(prev||!isAdmin()))return'Solo el administrador general cambia precios y productos ya guardados.';
   if(prev&&col==='movs')return'Un ingreso o egreso ya guardado solo lo corrige el administrador general.';
   if(prev&&col==='stock')return'Un movimiento de stock ya guardado solo lo corrige el administrador general.';
   if(prev&&col==='cots'&&prev.estado==='Cerrada')return'Esta venta ya está cerrada. Solo el administrador general la puede cambiar.';
@@ -195,6 +196,7 @@ function put(col,id,data,label,accion){
     if(cm.length)alr=mkAlr('dinero',`${nm(me)} cambió montos de la cita de ${rec.cliente}: `+cm.map(c=>c.campo+' de '+c.antes+' a '+(c.despues||'vacío')).join('; ')+'.',rid,col,{antes:AMT.map(k=>prev[k]??''),despues:AMT.map(k=>rec[k]??'')})}
   if(prev&&!isGen()&&col==='cots'){const baja=rec.total<prev.total,ven=rec.vendedor!==prev.vendedor;
     if(baja||ven)alr=mkAlr(baja?'descuento':'venta',`${nm(me)} cambió la cotización ${rec.folio||''} de ${rec.cliente}`+(rec.estado==='Cerrada'?' al registrar la venta':'')+'.',rid,col,{de:prev.total,a:rec.total,deV:prev.vendedor??'',aV:rec.vendedor??''})}
+  if(!prev&&!isGen()&&col==='prods')alr=mkAlr('producto',`${nm(me)} dio de alta el producto "${rec.nombre}" en ${money2(rec.precio)}.`,rid,col,{precio:rec.precio});
   if(alr)alr.data.at=now;
   DB[col][rid]=rec;const h={mod:MODN[col],ref:rid,label:label||'',by:me,at:now,accion:accion||(prev?'editar':'crear'),cambios};
   const{hid}=wrH(col,rid,rec,h,alr);DB.hist[hid]=h;
@@ -345,12 +347,13 @@ $('frm').addEventListener('submit',e=>{e.preventDefault();
   if(d.estado==='Terminado'&&was!=='Terminado'&&isAdmin()){if(d.tipo==='Instalación')eqFromCita(id);else if(d.equipoRef)servDone(d.equipoRef,d.fecha,d.tipo,d.detalle||d.notas||d.servicio,id)}seen[id]=Date.now();store.set('agp-seen2',seen);$('dlg').close();toast(editing?'Cambios guardados':'Cita creada')});
 $('dX').onclick=$('dCancel').onclick=()=>$('dlg').close();
 $('dDel').onclick=()=>{if($('dDel').dataset.s!=='1'){$('dDel').dataset.s='1';$('dDel').textContent='Toca otra vez';setTimeout(()=>{$('dDel').dataset.s='';$('dDel').textContent='Eliminar'},4000);return}$('dDel').dataset.s='';$('dDel').textContent='Eliminar';const c=DB.citas[editing];const gone=del('citas',editing,c?.cliente);$('dlg').close();if(gone)toast('Cita eliminada')};
-$('dOrden').onclick=()=>{const g=k=>$('f_'+k).value;
+$('dOrden').onclick=()=>{const g=k=>$('f_'+k).value;const fotos=draftEv.map(e=>({src:phSrc(e),texto:e.t}));
+  const o={folio:g('folio')||'(sin folio)',emitida:fmtD(TODAY),por:USERS[me].n,fotos,datos:[['Cliente',g('cliente')],['Teléfono',g('telefono')],['Domicilio',g('domicilio')],['Fecha',fmtD(g('fecha'))+' '+g('hora')],['Técnicos',g('tecnicos')],['Trabajo',g('tipo')+': '+g('servicio')],['Notas / material',g('notas')]]};
   sheet('Orden de ejecución',`<div class="top"><div><div class="co"><img src="logo.png" alt="SICOL"></div><b>SERVICIOS INTEGRALES DE COLIMA</b><br>Orden de ejecución ${esc(g('folio')||'(sin folio)')}</div><div style="text-align:right">Emitida: ${esc(fmtD(TODAY))}<br>Por: ${esc(USERS[me].n)}</div></div>
   <table><tr><th>Cliente</th><td>${esc(g('cliente'))}</td><th>Teléfono</th><td>${esc(g('telefono'))}</td></tr><tr><th>Domicilio</th><td colspan="3">${esc(g('domicilio'))}</td></tr>
   <tr><th>Fecha</th><td>${esc(fmtD(g('fecha')))} ${esc(g('hora'))}</td><th>Técnicos</th><td>${esc(g('tecnicos'))}</td></tr><tr><th>Trabajo</th><td colspan="3">${esc(g('tipo'))}: ${esc(g('servicio'))}</td></tr><tr><th>Notas / material</th><td colspan="3">${esc(g('notas'))}</td></tr></table>
   <h3 style="margin-top:14px;font-size:14px">Evidencias del levantamiento</h3>${draftEv.length?`<div class="ph">${draftEv.map(e=>`<figure style="margin:0"><img src="${esc(phSrc(e))}" alt=""><figcaption style="font-size:11px">${esc(e.t)}</figcaption></figure>`).join('')}</div>`:'<p>Sin fotos.</p>'}
-  <div class="firma"><div>Responsable de la cuadrilla</div><div>Cliente (conformidad)</div></div>`)};
+  <div class="firma"><div>Responsable de la cuadrilla</div><div>Cliente (conformidad)</div></div>`,{nombre:archivo('Orden',g('folio'),g('cliente')),hacer:()=>pdfOrden(o),texto:'Orden de ejecución '+o.folio})};
 $('bNew').onclick=()=>openCita(null,{f:TODAY});
 $('bPrev').onclick=()=>{week.setDate(week.getDate()-7);rAgenda()};$('bNext').onclick=()=>{week.setDate(week.getDate()+7);rAgenda()};$('bToday').onclick=()=>{week=monday(new Date());rAgenda()};
 $('q').addEventListener('input',rAgenda);$('fTec').addEventListener('change',rAgenda);
@@ -433,7 +436,7 @@ function rCz(){
 }
 function czSum(){const ls=czLines(),t=ls.reduce((s,l)=>s+l.precio*l.cant,0);
   $('czSum').innerHTML=(ls.map(l=>`<div class="hbar" style="grid-template-columns:1fr auto"><span style="font-size:13px">${esc(l.cant)} × ${esc(l.nombre.slice(0,48))}${l.nombre.length>48?'…':''}</span><b>${money2(l.precio*l.cant)}</b></div>`).join('')||'<p class="note">Agrega cantidades en las pestañas.</p>')+`<div class="kpi" style="margin-top:10px"><span>Total</span><b>${money2(t)}</b></div>`;
-  const tel=$('czTel').value.replace(/\D/g,'');$('czWa').innerHTML=tel.length>=10&&!$('czGen').checked?`<a class="wa" style="display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;background:#1f9d55;color:#fff;font-weight:600;text-decoration:none" href="https://wa.me/${tel.length===10?'52'+tel:tel}?text=${encodeURIComponent('Hola, le comparto su cotización de paneles solares por '+money2(t)+'. Vigencia 15 días hábiles.')}" target="_blank" rel="noopener">Enviar por WhatsApp</a>`:'';
+  $('czWa').hidden=!ls.length;if(ls.length)cargarPdf().catch(()=>{});
   return t}
 $('czTabs').addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(b){czCat=b.dataset.cat;rCz()}});
 $('czItems').addEventListener('input',e=>{const i=e.target.closest('[data-q]');if(!i)return;cz.qty[i.dataset.q]=i.value===''?null:+i.value;if(i.value==='')delete cz.qty[i.dataset.q];const row=i.closest('.it');const p=czFind(i.dataset.q);row.querySelector('.n').textContent=money2((+i.value||0)*pr(p));row.querySelector('.auto')?.remove();czSum();czTabs()});
@@ -441,14 +444,14 @@ $('czItems').addEventListener('click',e=>{
   const pz=e.target.closest('[data-pz]'),rm=e.target.closest('[data-rmx]');
   if(rm){cz.extra=cz.extra.filter(x=>x.id!==rm.dataset.rmx);delete cz.qty[rm.dataset.rmx];rCz();return}
   if(pz){const p=czFind(pz.dataset.pz);
-    openForm('Cambiar precio',[{k:'_i',t:'html',h:`<p style="margin:0">${esc(p.nombre)}</p><p class="note">Precio de lista: <b>${money2(p.precio)}</b>. El cambio solo aplica a esta cotización.${isGen()&&!p.extra?' Para cambiarlo siempre, marca la casilla.':''}</p>`},{k:'precio',l:'Precio para esta cotización ($)',t:'number',req:1},...(isAdmin()&&!p.extra?[{k:'base',l:'Cambiar también el precio de lista en la base de productos',t:'check',w:1}]:[])],{precio:pr(p)},
+    openForm('Cambiar precio',[{k:'_i',t:'html',h:`<p style="margin:0">${esc(p.nombre)}</p><p class="note">Precio de lista: <b>${money2(p.precio)}</b>. El cambio solo aplica a esta cotización.${isGen()&&!p.extra?' Para cambiarlo siempre, marca la casilla.':''}</p>`},{k:'precio',l:'Precio para esta cotización ($)',t:'number',req:1},...(isGen()&&!p.extra?[{k:'base',l:'Cambiar también el precio de lista en la base de productos',t:'check',w:1}]:[])],{precio:pr(p)},
       o=>{if(o.precio===''||o.precio<0){toast('Precio inválido');return false}
         if(o.base){put('prods',p.id,{precio:o.precio},p.nombre.slice(0,40));delete cz.price[p.id]}else if(p.extra){const x=cz.extra.find(x=>x.id===p.id);x.precio=o.precio}else cz.price[p.id]=o.precio;
         rCz();toast('Precio actualizado')});return}
   if(e.target.closest('#czAdd')){
-    openForm('Agregar otro concepto',[{k:'nombre',l:'Descripción (como aparece en la cotización)',t:'area',req:1},{k:'cat',l:'Pestaña',t:'select',o:CATS},{k:'precio',l:'Precio unitario ($)',t:'number',req:1},{k:'cant',l:'Cantidad',t:'number'},...(isGen()?[{k:'base',l:'Guardarlo también en la base de productos para otras cotizaciones',t:'check',w:1}]:[])],{cat:czCat,cant:1},
+    openForm('Agregar otro concepto',[{k:'nombre',l:'Descripción (como aparece en la cotización)',t:'area',req:1},{k:'cat',l:'Pestaña',t:'select',o:CATS},{k:'precio',l:'Precio unitario ($)',t:'number',req:1},{k:'cant',l:'Cantidad',t:'number'},...(isAdmin()?[{k:'base',l:'Guardarlo también en la base de productos para otras cotizaciones',t:'check',w:1}]:[])],{cat:czCat,cant:1},
       o=>{if(!o.nombre||o.precio===''){toast('Falta descripción o precio');return false}
-        let id;if(o.base){id=put('prods',null,{cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio,unidad:'pieza',mult:0},o.nombre.slice(0,40))}else{id='x'+uid();cz.extra.push({id,cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio})}
+        let id;if(o.base){if(!(o.precio>0)){toast('Falta el precio');return false}id=put('prods',null,{cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio,unidad:'pieza',mult:0},o.nombre.slice(0,40))}else{id='x'+uid();cz.extra.push({id,cat:o.cat,nombre:o.nombre.toUpperCase(),precio:o.precio})}
         cz.qty[id]=+o.cant||1;czCat=o.cat;rCz();toast('Concepto agregado')})}
 });
 function czData(){const ls=czLines();return{cliente:$('czGen').checked?'Cliente general':$('czNom').value.trim()||'Cliente general',telefono:$('czGen').checked?'':$('czTel').value.trim(),direccion:$('czGen').checked?'':$('czDir').value.trim(),general:$('czGen').checked,vendedor:$('czVen').value,paneles:+$('czN').value||0,items:ls.map(({id,cat,nombre,precio,cant})=>({id,cat,nombre,precio,cant})),total:ls.reduce((s,l)=>s+l.precio*l.cant,0)}}
@@ -459,21 +462,31 @@ $('czSave').onclick=()=>{const d=czData();if(!d.items.length){toast('Agrega al m
   if(rebaj.length&&!isGen())alerta('descuento',`${nm(me)} cotizó a ${d.cliente} con precios más de 10% abajo de lista: `+rebaj.map(i=>i.nombre.slice(0,40)+' a '+money(i.precio)+' (lista '+money(DB.prods[i.id].precio)+')').join('; ')+'.',cz.id,'cots');
   const qq=DB.cots[cz.id];$('czInfo').innerHTML=qq.estado==='Cerrada'?'Guardada. Esta cotización ya está vendida.':'Guardada como <b>'+esc(qq.folio)+'</b> a nombre de '+esc(nm(qq.vendedor))+'. Cuando el cliente acepte: <button type="button" class="pri sm" data-sell="'+esc(cz.id)+'">Registrar venta</button>';toast('Cotización guardada')};
 $('bCzNew').onclick=()=>{newCz();rCz()};
-function cotSheet(q){const words=letras(q.total);
-  return`<div class="top"><div><div class="co"><img src="logo.png" alt="SICOL"></div><b>SERVICIOS INTEGRALES DE COLIMA</b><br><div style="font-size:11px">Datos fiscales y correo se configuran en la versión final</div></div><div style="text-align:right">COLIMA, COL. A ${esc(fechaLarga(q.fecha||TODAY).toUpperCase())}<br>${esc(q.folio||'')}</div></div>
+const cotNotas=q=>[...(q.paneles?[`*PRODUCCIÓN PROMEDIO BIMESTRAL ESTIMADA DE ${Math.round(q.paneles*101.25).toLocaleString('es-MX')} kW`]:[]),'*TODOS NUESTROS PAQUETES INCLUYEN INSTALACIÓN Y TRÁMITE CON CFE CORRESPONDIENTES. TIEMPO ESTIMADO PARA ENTREGA DE DOCUMENTACIÓN ES DE 2 MESES','*PAGO EN EFECTIVO O TRANSFERENCIA: REQUERIMOS EL 50% A LA FIRMA DEL CONTRATO Y EL RESTANTE 50% EL DÍA DE LA INSTALACIÓN','*6 MSI CON TARJETAS BANCARIAS PARTICIPANTES','*VIGENCIA 15 DÍAS HÁBILES'];
+const cotLetra=q=>'('+letras(q.total)+' PESOS 00/100 M.N.)';
+const cotFecha=q=>'COLIMA, COL. A '+fechaLarga(q.fecha||TODAY).toUpperCase();
+/* el PDF de una cotización: nombre del archivo, cómo se arma y a quién se manda */
+const cotPdf=q=>({nombre:archivo('Cotizacion',/^COT/.test(q.folio||'')?q.folio:'',q.cliente),tel:q.general?'':q.telefono,texto:'Hola, le comparto su cotización de paneles solares por '+money2(q.total)+'. Vigencia 15 días hábiles.',
+  hacer:()=>pdfCotizacion({fecha:cotFecha(q),folio:/^COT/.test(q.folio||'')?q.folio:'',cliente:q.general?'Cliente general':q.cliente+(q.telefono?' · Tel. '+q.telefono:''),direccion:q.general?'':q.direccion,
+    filas:q.items.map(i=>[i.nombre,money2(i.precio),String(i.cant),money2(i.precio*i.cant)]),total:money2(q.total),letra:cotLetra(q),notas:cotNotas(q),atendio:nm(q.vendedor)})});
+const verCot=q=>sheet('Cotización',cotSheet(q),cotPdf(q));
+function cotSheet(q){const words=cotLetra(q);
+  return`<div class="top"><div><div class="co"><img src="logo.png" alt="SICOL"></div><b>SERVICIOS INTEGRALES DE COLIMA</b></div><div style="text-align:right">${esc(cotFecha(q))}<br>${esc(q.folio||'')}</div></div>
   ${q.general?'<p><b>Cliente:</b> Cliente general</p>':`<p><b>Cliente:</b> ${esc(q.cliente)}${q.telefono?' · Tel. '+esc(q.telefono):''}${q.direccion?'<br><b>Dirección:</b> '+esc(q.direccion):''}</p>`}
   <h2>COTIZACIÓN DE PANELES SOLARES</h2>
   <table><thead><tr><th>CONCEPTO</th><th class="n">PRECIO</th><th class="n">CANTIDAD</th><th class="n">IMPORTE</th></tr></thead><tbody>${q.items.map(i=>`<tr><td>${esc(i.nombre)}</td><td class="n">${money2(i.precio)}</td><td class="n">${esc(i.cant)}</td><td class="n">${money2(i.precio*i.cant)}</td></tr>`).join('')}</tbody></table>
-  <div class="tot">TOTAL: ${money2(q.total)}</div><p style="text-align:center;font-size:12px">(${esc(words)} PESOS 00/100 M.N.)</p>
-  <div class="nota"><b>NOTA:</b><br>${q.paneles?`*PRODUCCIÓN PROMEDIO BIMESTRAL ESTIMADA DE ${Math.round(q.paneles*101.25).toLocaleString('es-MX')} kW<br>`:''}*TODOS NUESTROS PAQUETES INCLUYEN INSTALACIÓN Y TRÁMITE CON CFE CORRESPONDIENTES. TIEMPO ESTIMADO PARA ENTREGA DE DOCUMENTACIÓN ES DE 2 MESES<br>*PAGO EN EFECTIVO O TRANSFERENCIA: REQUERIMOS EL 50% A LA FIRMA DEL CONTRATO Y EL RESTANTE 50% EL DÍA DE LA INSTALACIÓN<br>*6 MSI CON TARJETAS BANCARIAS PARTICIPANTES<br>*VIGENCIA 15 DÍAS HÁBILES<br><br>Atendió: ${esc(nm(q.vendedor))}</div>`}
-$('czPrev').onclick=()=>{const d=czData();if(!d.items.length){toast('Agrega al menos un concepto');return}d.folio=cz.id?DB.cots[cz.id].folio:'(sin guardar)';d.fecha=cz.id?DB.cots[cz.id].fecha:TODAY;sheet('Cotización',cotSheet(d))};
+  <div class="tot">TOTAL: ${money2(q.total)}</div><p style="text-align:center;font-size:12px">${esc(words)}</p>
+  <div class="nota"><b>NOTA:</b><br>${cotNotas(q).map(esc).join('<br>')}<br><br>Atendió: ${esc(nm(q.vendedor))}</div>`}
+const czActual=()=>{const d=czData();if(!d.items.length){toast('Agrega al menos un concepto');return null}d.folio=cz.id?DB.cots[cz.id].folio:'(sin guardar)';d.fecha=cz.id?DB.cots[cz.id].fecha:TODAY;return d};
+$('czPrev').onclick=()=>{const d=czActual();if(d)verCot(d)};
+$('czWa').onclick=()=>{const d=czActual();if(d)enviarPdf(cotPdf(d))};
 const ESTC={Enviada:'p-blue',Cerrada:'p-ok',Perdida:'p-red'};
 function rCzList(){const rows=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(sucOk).sort((a,b)=>b.fecha.localeCompare(a.fecha));
   $('lTab').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th class="n">Total</th><th>Estado</th><th></th></tr></thead><tbody>'+rows.map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td>${esc(q.cliente)}</td><td>${esc(nm(q.vendedor))}</td><td class="n">${money(q.total)}</td><td><select data-st="${esc(q.id)}" aria-label="Estado" style="min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">${['Enviada','Cerrada','Perdida'].map(s=>`<option${s===q.estado?' selected':''}>${s}</option>`).join('')}</select></td><td><button type="button" class="sm" data-open="${esc(q.id)}">Abrir</button> <button type="button" class="sm" data-pv="${esc(q.id)}">Ver</button></td></tr>`).join('')+'</tbody>'}
 $('bCzList').onclick=()=>{rCzList();$('ldlg').showModal()};$('lX').onclick=()=>$('ldlg').close();
 $('lTab').addEventListener('change',e=>{const s=e.target.closest('[data-st]');if(!s)return;const q=DB.cots[s.dataset.st];if(s.value==='Cerrada'&&q.estado!=='Cerrada'){s.value=q.estado;$('ldlg').close();openVenta(s.dataset.st);return}put('cots',s.dataset.st,{estado:s.value,cerradaEn:s.value==='Cerrada'?(q.cerradaEn||TODAY):''},q.folio+' '+q.cliente,s.value==='Perdida'?'perder':'editar');toast('Estado cambiado')});
 $('lTab').addEventListener('click',e=>{const o=e.target.closest('[data-open]'),p=e.target.closest('[data-pv]');
-  if(p)sheet('Cotización',cotSheet(DB.cots[p.dataset.pv]));
+  if(p)verCot(DB.cots[p.dataset.pv]);
   if(o){const q=DB.cots[o.dataset.open];cz={id:o.dataset.open,qty:{},price:{},extra:[],ven:q.vendedor};for(const i of q.items){const p=DB.prods[i.id];if(p){if(i.precio!==p.precio)cz.price[i.id]=i.precio}else cz.extra.push({id:i.id,cat:i.cat||'Adicionales',nombre:i.nombre,precio:i.precio});cz.qty[i.id]=i.cant}for(const p of prods())if(!(p.id in cz.qty))cz.qty[p.id]=0;
     $('czGen').checked=!!q.general;$('czNom').value=q.general?'':q.cliente;$('czTel').value=q.telefono||'';$('czDir').value=q.direccion||'';$('czN').value=q.paneles||'';$('ldlg').close();rCz();$('czInfo').textContent='Editando '+q.folio}});
 function fechaLarga(s){const d=parse(s);return d.getDate()+' de '+MESL[d.getMonth()]+' del '+d.getFullYear()}
@@ -504,7 +517,7 @@ function rVen(){const mes=$('vMes').value||ym(new Date());if(mes<=CORTE().slice(
 $('vMes').addEventListener('change',rVen);
 document.addEventListener('click',e=>{const b=e.target.closest('[data-sell]');if(b){openVenta(b.dataset.sell);return}
   const l=e.target.closest('[data-lost]');if(l){const q=DB.cots[l.dataset.lost];put('cots',l.dataset.lost,{estado:'Perdida'},q.folio+' '+q.cliente,'perder');toast(q.folio+' marcada como perdida');return}
-  const v=e.target.closest('#t-ventas [data-pv]');if(v)sheet('Cotización',cotSheet(DB.cots[v.dataset.pv]))});
+  const v=e.target.closest('#t-ventas [data-pv]');if(v)verCot(DB.cots[v.dataset.pv])});
 function openVenta(qid){const q=DB.cots[qid];if(!q)return;
   const ini=Math.round(q.total/2);const nx=new Date();nx.setDate(nx.getDate()+7);
   openForm('Registrar venta · '+q.folio,[
@@ -578,14 +591,28 @@ function openCfe(id){const c=id?DB.cfe[id]:{estatus:'Pendiente de trámite',fech
 $('bCfe').onclick=()=>openCfe(null);
 
 /* ===================== PRODUCTOS ===================== */
-function rProd(){$('pTab').innerHTML='<thead><tr><th>Categoría</th><th>Producto</th><th>Se cobra</th><th class="n">Precio</th></tr></thead><tbody>'+CATS.flatMap(cat=>prods().filter(p=>p.cat===cat).map(p=>`<tr class="click" data-pr="${esc(p.id)}"><td>${esc(p.cat)}</td><td>${esc(p.nombre)}</td><td>${p.unidad==='panel'?'Por panel':p.unidad==='kit'?'Por kit de '+(p.mult||16)+' paneles':'Por pieza'}</td><td class="n">${money2(p.precio)}</td></tr>`)).join('')+'</tbody>'}
+function rProd(){$('pTab').innerHTML='<thead><tr><th>Categoría</th><th>Producto</th><th>Se cobra</th><th class="n">Precio</th></tr></thead><tbody>'+CATS.flatMap(cat=>prods().filter(p=>p.cat===cat).map(p=>`<tr${isGen()?' class="click"':''} data-pr="${esc(p.id)}"><td>${esc(p.cat)}</td><td>${esc(p.nombre)}</td><td>${p.unidad==='panel'?'Por panel':p.unidad==='kit'?'Por kit de '+(p.mult||16)+' paneles':'Por pieza'}</td><td class="n">${money2(p.precio)}</td></tr>`)).join('')+'</tbody>'}
 function openProd(id){const p=id?DB.prods[id]:{cat:'Adicionales',unidad:'pieza',precio:0,mult:''};
   openForm(id?'Editar producto':'Nuevo producto',[{k:'cat',l:'Categoría',t:'select',o:CATS},{k:'precio',l:'Precio ($)',t:'number',req:1},{k:'nombre',l:'Descripción (como aparece en la cotización)',t:'area'},{k:'unidad',l:'Cómo se calcula la cantidad',t:'select',o:[['pieza','Por pieza (se escribe a mano)'],['panel','Por panel (cantidad = paneles × multiplicador)'],['kit','Por kit (1 kit cada N paneles)']]},{k:'mult',l:'Multiplicador o paneles por kit',t:'number'}],p,
-    o=>{if(!o.nombre){toast('Falta la descripción');return false}if(o.unidad==='pieza')o.mult=0;if(o.unidad==='panel'&&!o.mult)o.mult=1;if(o.unidad==='kit'&&!o.mult)o.mult=16;put('prods',id,o,o.nombre.slice(0,40));toast('Producto guardado')},id?()=>del('prods',id,p.nombre.slice(0,40)):null)}
-$('bProd').onclick=()=>openProd(null);$('pTab').addEventListener('click',e=>{const r=e.target.closest('[data-pr]');if(r)openProd(r.dataset.pr)});
+    o=>{if(!o.nombre){toast('Falta la descripción');return false}if(o.unidad==='pieza')o.mult=0;if(o.unidad==='panel'&&!o.mult)o.mult=1;if(!(o.precio>0)){toast('Falta el precio');return false}if(o.unidad==='kit'&&!o.mult)o.mult=16;if(put('prods',id,o,o.nombre.slice(0,40)))toast('Producto guardado')},id?()=>del('prods',id,p.nombre.slice(0,40)):null)}
+$('bProd').onclick=()=>openProd(null);$('pTab').addEventListener('click',e=>{const r=e.target.closest('[data-pr]');if(r&&isGen())openProd(r.dataset.pr)});
 
 /* ---------- hoja imprimible ---------- */
-function sheet(title,html){$('pTitle').textContent=title;$('pBody').innerHTML=`<div class="sheet">${html}</div>`;$('pdlg').showModal()}
+let pdfDe=null;
+function sheet(title,html,pdf){pdfDe=pdf;$('pTitle').textContent=title;$('pBody').innerHTML=`<div class="sheet">${html}</div>`;$('pMsg').textContent='';$('pdlg').showModal();cargarPdf().catch(()=>{})}
+function archivo(...p){return p.filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,80)+'.pdf'}
+/* los avisos salen también dentro de la vista previa, porque la ventana tapa el aviso de abajo */
+const avisoPdf=m=>{toast(m);if($('pdlg').open)$('pMsg').textContent=m};
+function bajarArchivo(blob,nombre){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=nombre;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+async function armarPdf(p){try{return await p.hacer()}catch(e){console.error('pdf',e);avisoPdf('No se pudo armar el PDF. Revisa tu conexión e intenta otra vez.');return null}}
+async function bajarPdf(p){const b=await armarPdf(p);if(!b)return;bajarArchivo(b,p.nombre);avisoPdf('PDF descargado: '+p.nombre)}
+/* en teléfono se abre el menú de compartir con el PDF adjunto; en computadora WhatsApp no deja adjuntarlo solo: se descarga y se abre el chat */
+async function enviarPdf(p){const b=await armarPdf(p);if(!b)return;const f=new File([b],p.nombre,{type:'application/pdf'});
+  if(matchMedia('(pointer:coarse)').matches&&navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f],text:p.texto});return}catch(e){if(e.name==='AbortError')return;console.error('compartir',e)}}
+  bajarArchivo(b,p.nombre);const tel=String(p.tel||'').replace(/\D/g,'');
+  window.open('https://wa.me/'+(tel.length>=10?(tel.length===10?'52'+tel:tel):'')+'?text='+encodeURIComponent(p.texto),'_blank','noopener');
+  avisoPdf('El PDF se descargó como '+p.nombre+'. Arrástralo al chat de WhatsApp para mandarlo.')}
+$('pPdf').onclick=()=>bajarPdf(pdfDe);$('pSend').onclick=()=>enviarPdf(pdfDe);
 $('pX').onclick=()=>$('pdlg').close();
 $('pPrint').onclick=()=>{$('printArea').innerHTML=$('pBody').innerHTML;window.print()};
 
@@ -777,7 +804,7 @@ $('tList').onclick=e=>{const al=e.target.closest('[data-alta]'),bj=e.target.clos
   if(bj){const u=USERS[bj.dataset.baja];if(confirm('¿Dar de baja a '+u.n+'? Ya no podrá entrar ni ver nada, y su lugar queda libre.'))setDoc(doc(fs,'usuarios',bj.dataset.baja),{aprobado:false,slot:'',bajaEn:Date.now(),bajaPor:me},{merge:true}).then(()=>toast('Cuenta dada de baja')).catch(()=>toast('No se pudo dar de baja'))}};
 /* alertas */
 let ALR={},ACC={},aFil='nuevas';
-const AT={bloqueado:'Intento bloqueado',borrar:'Pide borrar',dinero:'Cambio de montos',descuento:'Descuento / precio bajo',venta:'Venta',stock:'Material sin cita',fecha:'Fecha distinta',horario:'Fuera de horario',foto:'Foto repetida'};
+const AT={bloqueado:'Intento bloqueado',borrar:'Pide borrar',dinero:'Cambio de montos',descuento:'Descuento / precio bajo',venta:'Venta',stock:'Material sin cita',fecha:'Fecha distinta',horario:'Fuera de horario',foto:'Foto repetida',producto:'Producto nuevo'};
 function rAlerts(){const L=Object.entries(ALR).map(([id,a])=>({...a,id}));const nv=L.filter(a=>!a.visto&&(a.by!==me||a.auto)).length;$('nAlr').hidden=!nv;$('nAlr').textContent=nv;if($('adlg').open)drawAlerts()}
 /* cifras comprobadas por el servidor, no por quien hizo el cambio */
 const alrDet=a=>{const o=[];if('de'in a&&a.de!==a.a)o.push('Total: '+money(a.de)+' → '+money(a.a));if('deV'in a&&a.deV!==a.aV)o.push('Vendedor: '+nm(a.deV)+' → '+nm(a.aV));

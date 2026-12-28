@@ -130,10 +130,12 @@ service cloud.firestore {
       allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt']);
       allow delete: if general();
     }
-    // ===== Precios: solo el general =====
+    // ===== Productos: oficina da de alta (con su alerta y el precio real); precios ya guardados, solo el general =====
     match /prods/{id} {
       allow read: if aprobado();
-      allow create, update: if general() && ok(id);
+      allow create: if ok(id) && (general() || (admin() && creadoPorMi() && d().precio is number && d().precio > 0
+        && conAlerta(id) && alr().tipo == 'producto' && alr().precio == d().precio));
+      allow update: if general() && ok(id);
       allow delete: if general();
     }
     // ===== Dinero =====
@@ -173,7 +175,7 @@ service cloud.firestore {
       allow read: if admin();
       allow create: if aprobado() && idOk(id) && d().by == request.auth.uid && d().visto == false;
       // el general solo puede marcarla como revisada; el texto no cambia
-      allow update: if general() && sinCambiar(['tipo', 'txt', 'by', 'at', 'ref', 'col', 'de', 'a', 'deV', 'aV', 'antes', 'despues', 'auto']);
+      allow update: if general() && sinCambiar(['tipo', 'txt', 'by', 'at', 'ref', 'col', 'de', 'a', 'deV', 'aV', 'antes', 'despues', 'precio', 'auto']);
     }
     match /accesos/{id} {
       allow read: if general() || (request.auth != null && resource.data.by == request.auth.uid);
