@@ -34,6 +34,9 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 ## PDF
 - pdf.js arma la cotización y la orden como archivo con vendor/jspdf.js 4.2.1 y vendor/jspdf-autotable.js 5.0.9. En teléfono se comparte con el PDF adjunto; en computadora se descarga y se abre el chat de WhatsApp.
 
+## Notas de la cotización
+- Botón Editar notas en Cotizador (solo general): texto y producción bimestral por panel (195 = 650 W × 5 h × 60 días). Se guarda en prods/notas-cotizacion porque ahí las reglas ya solo dejan escribir al general; no es un producto y no sale en las listas.
+
 ## Respaldo
 - Botón Respaldo (solo general): descarga datos y fotos en .json y recupera lo que falte, sin pisar lo que existe. No hay respaldo automático.
 

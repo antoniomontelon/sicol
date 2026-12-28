@@ -174,7 +174,7 @@ async function newPhoto(file,max,meta,priv){const src=await shrink(file,max);con
   setDoc(doc(fs,'fotos',fid),{src,by:me,at:Date.now(),...(priv?{priv:true}:{})}).catch(e=>{console.error(e);toast('No se pudo subir la foto')});return{fid,...meta,at:Date.now(),by:me}}
 const LABELS={equipos:{cliente:'Cliente',telefono:'Teléfono',equipo:'Equipo',descripcion:'Descripción',fechaInst:'Fecha de instalación',frecuencia:'Cada (meses)',proximo:'Próximo mantenimiento',avisado:'Último aviso'},citas:{equipo:'Equipo',detalle:'Detalle',fecha:'Fecha',hora:'Hora',tipo:'Tipo',folio:'Folio',estado:'Estado',cliente:'Cliente',telefono:'Teléfono',tecnicos:'Técnicos',domicilio:'Domicilio',servicio:'Servicio',costo:'Costo',anticipo:'Anticipo',finiquito:'Finiquito',notas:'Notas'},
   movs:{tipo:'Tipo',fecha:'Fecha',concepto:'Concepto',cliente:'Cliente',proveedor:'Proveedor',monto:'Monto',metodo:'Método de pago',finiquitado:'Finiquitado'},
-  prods:{cat:'Categoría',nombre:'Nombre',precio:'Precio',unidad:'Unidad',mult:'Multiplicador'},
+  prods:{cat:'Categoría',nombre:'Nombre',precio:'Precio',unidad:'Unidad',mult:'Multiplicador',prodPanel:'Producción bimestral por panel',texto:'Texto de las notas'},
   stock:{prod:'Producto',tipo:'Tipo',cant:'Cantidad',fecha:'Fecha',persona:'Persona',notas:'Notas'},
   cfe:{cliente:'Cliente',ubic:'Ubicación',proyecto:'Proyecto',inst:'Instalación',fechaInst:'Fecha de instalación',pend:'Pendiente por hacer',etapa:'Etapa del trámite',estatus:'Estatus',fechaEnc:'Fecha de encendido'},
   cots:{cliente:'Cliente',total:'Total',estado:'Estado',vendedor:'Vendedor'}};
@@ -414,8 +414,9 @@ $('fTab').addEventListener('click',e=>{const r=e.target.closest('[data-mv]');if(
 /* ===================== COTIZADOR ===================== */
 const CATS=['Inversores','Paneles','Estructura','Material eléctrico','Mano de obra','Adicionales'];
 let czCat='Inversores',cz=null;
+const NOTAS='notas-cotizacion';
 function newCz(){cz={id:null,qty:{},price:{},extra:[]};$('czGen').checked=false;for(const k of['czNom','czTel','czDir','czN'])$(k).value='';$('czVen').value=me;$('czInfo').textContent=''}
-const prods=()=>Object.entries(DB.prods).map(([id,p])=>({...p,id}));
+const prods=()=>Object.entries(DB.prods).filter(([id])=>id!==NOTAS).map(([id,p])=>({...p,id}));
 const czProds=()=>[...prods(),...(cz?.extra||[]).map(x=>({...x,unidad:'pieza',extra:true}))];
 const czFind=id=>czProds().find(p=>p.id===id);
 const pr=p=>cz.price[p.id]!=null?cz.price[p.id]:p.precio;
@@ -424,6 +425,7 @@ function czLines(){const n=+$('czN').value||0;return czProds().map(p=>{const a=a
 function czTabs(){$('czTabs').innerHTML=CATS.map(c=>{const n=czLines().filter(l=>l.cat===c).length;return`<button type="button" data-cat="${c}" aria-pressed="${c===czCat}">${c}${n?` (${n})`:''}</button>`}).join('')}
 function rCz(){
   if(!cz)newCz();
+  $('bCzNotas').hidden=!isGen();
   $('czVen').innerHTML=team().map(([k,u])=>`<option value="${k}">${esc(u.n)}</option>`).join('');$('czVen').value=cz.ven||me;
   document.querySelectorAll('.czd').forEach(x=>x.hidden=$('czGen').checked);
   czTabs();
@@ -462,7 +464,19 @@ $('czSave').onclick=()=>{const d=czData();if(!d.items.length){toast('Agrega al m
   if(rebaj.length&&!isGen())alerta('descuento',`${nm(me)} cotizó a ${d.cliente} con precios más de 10% abajo de lista: `+rebaj.map(i=>i.nombre.slice(0,40)+' a '+money(i.precio)+' (lista '+money(DB.prods[i.id].precio)+')').join('; ')+'.',cz.id,'cots');
   const qq=DB.cots[cz.id];$('czInfo').innerHTML=qq.estado==='Cerrada'?'Guardada. Esta cotización ya está vendida.':'Guardada como <b>'+esc(qq.folio)+'</b> a nombre de '+esc(nm(qq.vendedor))+'. Cuando el cliente acepte: <button type="button" class="pri sm" data-sell="'+esc(cz.id)+'">Registrar venta</button>';toast('Cotización guardada')};
 $('bCzNew').onclick=()=>{newCz();rCz()};
-const cotNotas=q=>[...(q.paneles?[`*PRODUCCIÓN PROMEDIO BIMESTRAL ESTIMADA DE ${Math.round(q.paneles*101.25).toLocaleString('es-MX')} kW`]:[]),'*TODOS NUESTROS PAQUETES INCLUYEN INSTALACIÓN Y TRÁMITE CON CFE CORRESPONDIENTES. TIEMPO ESTIMADO PARA ENTREGA DE DOCUMENTACIÓN ES DE 2 MESES','*PAGO EN EFECTIVO O TRANSFERENCIA: REQUERIMOS EL 50% A LA FIRMA DEL CONTRATO Y EL RESTANTE 50% EL DÍA DE LA INSTALACIÓN','*6 MSI CON TARJETAS BANCARIAS PARTICIPANTES','*VIGENCIA 15 DÍAS HÁBILES'];
+/* Notas de la cotización: las cambia solo el administrador general. Se guardan en "prods" porque ahí las reglas de Firebase ya exigen que sea él.
+   195 = panel de 650 W × 5 horas de sol × 60 días. {produccion} se cambia por paneles × producción por panel. */
+const NOTAS0={prodPanel:195,texto:['*PRODUCCIÓN PROMEDIO BIMESTRAL ESTIMADA DE {produccion} kW','*TODOS NUESTROS PAQUETES INCLUYEN INSTALACIÓN Y TRÁMITE CON CFE CORRESPONDIENTES. TIEMPO ESTIMADO PARA ENTREGA DE DOCUMENTACIÓN ES DE 2 MESES','*PAGO EN EFECTIVO O TRANSFERENCIA: REQUERIMOS EL 50% A LA FIRMA DEL CONTRATO Y EL RESTANTE 50% EL DÍA DE LA INSTALACIÓN','*6 MSI CON TARJETAS BANCARIAS PARTICIPANTES','*VIGENCIA 15 DÍAS HÁBILES'].join('\n')};
+const notasCfg=()=>({...NOTAS0,...(DB.prods[NOTAS]||{})});
+const PRODU=/\{producci[oó]n\}/gi;
+/* sin número de paneles, el renglón de la producción no sale */
+const cotNotas=q=>{const c=notasCfg(),kw=Math.round((q.paneles||0)*c.prodPanel).toLocaleString('es-MX');
+  return c.texto.split('\n').map(l=>l.trim()).filter(l=>l&&(q.paneles||l.search(PRODU)<0)).map(l=>l.replace(PRODU,kw))};
+$('bCzNotas').onclick=()=>{if(!isGen())return;
+  openForm('Notas de la cotización',[{k:'_i',t:'html',h:'<p class="note" style="margin:0">Este texto sale al final de todas las cotizaciones, también al volver a abrir las ya guardadas. Cada renglón es una nota. Donde dice <b>{produccion}</b> el sistema pone solo el resultado de paneles × producción por panel.</p>'},{k:'prodPanel',l:'Producción bimestral por panel',t:'number',req:1},{k:'texto',l:'Texto de las notas',t:'area'}],notasCfg(),
+    o=>{if(!(o.prodPanel>0)){toast('Escribe la producción por panel');return false}if(!o.texto){toast('Escribe el texto de las notas');return false}
+      if(put('prods',NOTAS,{nombre:'Notas de la cotización',...o},'Notas de la cotización'))toast('Notas guardadas')});
+  $('g_texto').rows=12};
 const cotLetra=q=>'('+letras(q.total)+' PESOS 00/100 M.N.)';
 const cotFecha=q=>'COLIMA, COL. A '+fechaLarga(q.fecha||TODAY).toUpperCase();
 /* el PDF de una cotización: nombre del archivo, cómo se arma y a quién se manda */
@@ -550,7 +564,7 @@ function rStock(){$('bEnt').hidden=!isGen();const q=$('sQ').value.trim().toLower
   const rows=Object.entries(by).map(([p,b])=>({p,n:DB.prods[p]?.nombre||p,...b,tot:b.ent-b.sal})).filter(r=>r.n.toLowerCase().includes(q)).sort((a,b)=>a.n.localeCompare(b.n));
   $('sTab').innerHTML='<thead><tr><th>Producto</th><th class="n">Entradas</th><th class="n">Salidas</th><th class="n">Total actual</th><th>Última entrada</th><th>Última salida</th><th>Entregado a</th></tr></thead><tbody>'+(rows.map(r=>`<tr><td>${esc(r.n)}</td><td class="n">${r.ent}</td><td class="n">${r.sal}</td><td class="n"><b style="color:${r.tot<=2?'var(--hot)':'inherit'}">${r.tot}</b>${r.tot<=2?' <span class="pill p-red">Bajo</span>':''}</td><td>${fmtS(r.le)}</td><td>${fmtS(r.ls)}</td><td>${esc(r.lp)}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">Sin productos.</td></tr>')+'</tbody>';
   $('sMov').innerHTML='<thead><tr><th>Fecha</th><th>Movimiento</th><th>Producto</th><th class="n">Cantidad</th><th>Persona</th><th>Registró</th></tr></thead><tbody>'+mv.filter(m=>(DB.prods[m.prod]?.nombre||'').toLowerCase().includes(q)).sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(m=>`<tr class="click" data-sm="${esc(m.id)}"><td>${fmtS(m.fecha)}</td><td><span class="pill ${m.tipo==='entrada'?'p-ok':'p-amb'}">${m.tipo==='entrada'?'Entrada':'Salida'}</span></td><td>${esc(DB.prods[m.prod]?.nombre||m.prod)}</td><td class="n">${esc(m.cant)}</td><td>${esc(m.persona)}</td><td>${esc(nm(m.by))}</td></tr>`).join('')+'</tbody>'}
-function openStock(id,tipo){if(!id&&tipo==='entrada'&&!isGen()){toast('Las entradas de stock solo las registra el administrador general.');return}const s=id?DB.stock[id]:{tipo,fecha:TODAY,cant:1,prod:Object.keys(DB.prods)[0]};tipo=s.tipo;
+function openStock(id,tipo){if(!id&&tipo==='entrada'&&!isGen()){toast('Las entradas de stock solo las registra el administrador general.');return}const s=id?DB.stock[id]:{tipo,fecha:TODAY,cant:1,prod:prods()[0]?.id};tipo=s.tipo;
   openForm(tipo==='entrada'?'Entrada de material':'Salida de material',[{k:'prod',l:'Producto',t:'select',w:1,o:prods().map(p=>[p.id,p.nombre])},{k:'cant',l:'Cantidad',t:'number',req:1},{k:'fecha',l:tipo==='entrada'?'Fecha de entrada':'Fecha de salida',t:'date',req:1},{k:'persona',l:tipo==='entrada'?'Proveedor / quién lo recibió':'Persona a quien se entrega',w:1,req:1},...(tipo==='salida'?[{k:'folio',l:'Folio de la cita donde se usa',list:'dl_fol'},{k:'_f',t:'html',h:`<datalist id="dl_fol">${Object.values(DB.citas).filter(c=>c.folio&&c.fecha>=ymd(new Date(Date.now()-30*864e5))).map(c=>`<option value="${esc(c.folio)}">${esc(c.cliente)}</option>`).join('')}</datalist>`}]:[]),{k:'notas',l:'Notas',t:'area'}],s,
     o=>{if(!o.cant||o.cant<0){toast('Cantidad inválida');return false}o.tipo=tipo;
       let sin=false;if(!id&&tipo==='salida'&&!isGen()){const okF=o.folio&&Object.values(DB.citas).some(c=>c.folio===o.folio.trim());sin=!okF}
