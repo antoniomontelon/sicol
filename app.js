@@ -1,4 +1,5 @@
 import {firebaseConfig,ADMINS,DOMINIO} from './config.js';
+import * as CFG from './config.js'; /* si el navegador trae un config.js viejo en caché, la app sigue abriendo */
 import {initializeApp} from './vendor/firebase-app.js';
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,sendPasswordResetEmail,updateProfile,sendEmailVerification,reload} from './vendor/firebase-auth.js';
 import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,onSnapshot,query,orderBy,limit,where,writeBatch,serverTimestamp,terminate,clearIndexedDbPersistence,connectFirestoreEmulator,getDocsFromServer,documentId,startAfter} from './vendor/firebase-firestore.js';
@@ -177,7 +178,7 @@ const LABELS={equipos:{cliente:'Cliente',telefono:'Teléfono',equipo:'Equipo',de
   prods:{cat:'Categoría',nombre:'Nombre',precio:'Precio',unidad:'Unidad',mult:'Multiplicador'},
   stock:{prod:'Producto',tipo:'Tipo',cant:'Cantidad',fecha:'Fecha',persona:'Persona',notas:'Notas'},
   cfe:{cliente:'Cliente',ubic:'Ubicación',proyecto:'Proyecto',inst:'Instalación',fechaInst:'Fecha de instalación',pend:'Pendiente por hacer',etapa:'Etapa del trámite',estatus:'Estatus',fechaEnc:'Fecha de encendido'},
-  cots:{cliente:'Cliente',total:'Total',estado:'Estado',vendedor:'Vendedor'}};
+  cots:{cliente:'Cliente',total:'Total',estado:'Estado',vendedor:'Vendedor',waEnvio:'Enviada por WhatsApp'}};
 const MODN={hist:'hist',citas:'agenda',movs:'finanzas',prods:'productos',stock:'stock',cfe:'cfe',cots:'cotizador',equipos:'mantenimiento'};
 const show=(k,v)=>v===true?'Sí':v===false?'No':k==='vendedor'?nm(v):k==='prod'?(DB.prods[v]?.nombre||v):/^(costo|anticipo|finiquito|monto|precio|total)$/.test(k)&&v!==''?money(v):/^fecha/.test(k)&&v?fmtD(v):String(v??'');
 function diff(col,a,b){const out=[];for(const[k,l]of Object.entries(LABELS[col]||{})){const x=a?.[k]??'',y=b[k]??'';if(String(x)!==String(y))out.push({campo:l,antes:x===''?'':show(k,x),despues:show(k,y)})}return out}
@@ -466,10 +467,10 @@ const cotNotas=q=>[...(q.paneles?[`*PRODUCCIÓN PROMEDIO BIMESTRAL ESTIMADA DE $
 const cotLetra=q=>'('+letras(q.total)+' PESOS 00/100 M.N.)';
 const cotFecha=q=>'COLIMA, COL. A '+fechaLarga(q.fecha||TODAY).toUpperCase();
 /* el PDF de una cotización: nombre del archivo, cómo se arma y a quién se manda */
-const cotPdf=q=>({nombre:archivo('Cotizacion',/^COT/.test(q.folio||'')?q.folio:'',q.cliente),tel:q.general?'':q.telefono,texto:'Hola, le comparto su cotización de paneles solares por '+money2(q.total)+'. Vigencia 15 días hábiles.',
+const cotPdf=(q,cot)=>({esCot:true,cot,cliente:q.cliente,nombre:archivo('Cotizacion',/^COT/.test(q.folio||'')?q.folio:'',q.cliente),tel:q.general?'':q.telefono,texto:'Hola, le comparto su cotización de paneles solares por '+money2(q.total)+'. Vigencia 15 días hábiles.',
   hacer:()=>pdfCotizacion({fecha:cotFecha(q),folio:/^COT/.test(q.folio||'')?q.folio:'',cliente:q.general?'Cliente general':q.cliente+(q.telefono?' · Tel. '+q.telefono:''),direccion:q.general?'':q.direccion,
     filas:q.items.map(i=>[i.nombre,money2(i.precio),String(i.cant),money2(i.precio*i.cant)]),total:money2(q.total),letra:cotLetra(q),notas:cotNotas(q),atendio:nm(q.vendedor)})});
-const verCot=q=>sheet('Cotización',cotSheet(q),cotPdf(q));
+const verCot=(q,cot)=>sheet('Cotización',cotSheet(q),cotPdf(q,cot));
 function cotSheet(q){const words=cotLetra(q);
   return`<div class="top"><div><div class="co"><img src="logo.png" alt="SICOL"></div><b>SERVICIOS INTEGRALES DE COLIMA</b></div><div style="text-align:right">${esc(cotFecha(q))}<br>${esc(q.folio||'')}</div></div>
   ${q.general?'<p><b>Cliente:</b> Cliente general</p>':`<p><b>Cliente:</b> ${esc(q.cliente)}${q.telefono?' · Tel. '+esc(q.telefono):''}${q.direccion?'<br><b>Dirección:</b> '+esc(q.direccion):''}</p>`}
@@ -478,15 +479,18 @@ function cotSheet(q){const words=cotLetra(q);
   <div class="tot">TOTAL: ${money2(q.total)}</div><p style="text-align:center;font-size:12px">${esc(words)}</p>
   <div class="nota"><b>NOTA:</b><br>${cotNotas(q).map(esc).join('<br>')}<br><br>Atendió: ${esc(nm(q.vendedor))}</div>`}
 const czActual=()=>{const d=czData();if(!d.items.length){toast('Agrega al menos un concepto');return null}d.folio=cz.id?DB.cots[cz.id].folio:'(sin guardar)';d.fecha=cz.id?DB.cots[cz.id].fecha:TODAY;return d};
-$('czPrev').onclick=()=>{const d=czActual();if(d)verCot(d)};
-$('czWa').onclick=()=>{const d=czActual();if(d)enviarPdf(cotPdf(d))};
+/* id de la cotización solo si lo que está en pantalla es lo mismo que está guardado */
+const czFirma=q=>JSON.stringify([q.general?'':q.cliente,q.general?'':q.telefono||'',q.general?'':q.direccion||'',!!q.general,q.vendedor,+q.paneles||0,q.items.map(i=>[i.id,i.nombre,+i.precio,+i.cant])]);
+const czGuardada=d=>cz.id&&DB.cots[cz.id]&&czFirma(d)===czFirma(DB.cots[cz.id])?cz.id:null;
+$('czPrev').onclick=()=>{const d=czActual();if(d)verCot(d,czGuardada(d))};
+$('czWa').onclick=()=>{const d=czActual();if(d)enviarPdf(cotPdf(d,czGuardada(d)))};
 const ESTC={Enviada:'p-blue',Cerrada:'p-ok',Perdida:'p-red'};
 function rCzList(){const rows=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(sucOk).sort((a,b)=>b.fecha.localeCompare(a.fecha));
-  $('lTab').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th class="n">Total</th><th>Estado</th><th></th></tr></thead><tbody>'+rows.map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td>${esc(q.cliente)}</td><td>${esc(nm(q.vendedor))}</td><td class="n">${money(q.total)}</td><td><select data-st="${esc(q.id)}" aria-label="Estado" style="min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">${['Enviada','Cerrada','Perdida'].map(s=>`<option${s===q.estado?' selected':''}>${s}</option>`).join('')}</select></td><td><button type="button" class="sm" data-open="${esc(q.id)}">Abrir</button> <button type="button" class="sm" data-pv="${esc(q.id)}">Ver</button></td></tr>`).join('')+'</tbody>'}
+  $('lTab').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th class="n">Total</th><th>Estado</th><th></th></tr></thead><tbody>'+rows.map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td>${esc(q.cliente)}${q.waEnvio?`<br><span class="note" style="margin:0">WhatsApp: ${esc(q.waEnvio)}</span>`:''}</td><td>${esc(nm(q.vendedor))}</td><td class="n">${money(q.total)}</td><td><select data-st="${esc(q.id)}" aria-label="Estado" style="min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">${['Enviada','Cerrada','Perdida'].map(s=>`<option${s===q.estado?' selected':''}>${s}</option>`).join('')}</select></td><td><button type="button" class="sm" data-open="${esc(q.id)}">Abrir</button> <button type="button" class="sm" data-pv="${esc(q.id)}">Ver</button></td></tr>`).join('')+'</tbody>'}
 $('bCzList').onclick=()=>{rCzList();$('ldlg').showModal()};$('lX').onclick=()=>$('ldlg').close();
 $('lTab').addEventListener('change',e=>{const s=e.target.closest('[data-st]');if(!s)return;const q=DB.cots[s.dataset.st];if(s.value==='Cerrada'&&q.estado!=='Cerrada'){s.value=q.estado;$('ldlg').close();openVenta(s.dataset.st);return}put('cots',s.dataset.st,{estado:s.value,cerradaEn:s.value==='Cerrada'?(q.cerradaEn||TODAY):''},q.folio+' '+q.cliente,s.value==='Perdida'?'perder':'editar');toast('Estado cambiado')});
 $('lTab').addEventListener('click',e=>{const o=e.target.closest('[data-open]'),p=e.target.closest('[data-pv]');
-  if(p)verCot(DB.cots[p.dataset.pv]);
+  if(p)verCot(DB.cots[p.dataset.pv],p.dataset.pv);
   if(o){const q=DB.cots[o.dataset.open];cz={id:o.dataset.open,qty:{},price:{},extra:[],ven:q.vendedor};for(const i of q.items){const p=DB.prods[i.id];if(p){if(i.precio!==p.precio)cz.price[i.id]=i.precio}else cz.extra.push({id:i.id,cat:i.cat||'Adicionales',nombre:i.nombre,precio:i.precio});cz.qty[i.id]=i.cant}for(const p of prods())if(!(p.id in cz.qty))cz.qty[p.id]=0;
     $('czGen').checked=!!q.general;$('czNom').value=q.general?'':q.cliente;$('czTel').value=q.telefono||'';$('czDir').value=q.direccion||'';$('czN').value=q.paneles||'';$('ldlg').close();rCz();$('czInfo').textContent='Editando '+q.folio}});
 function fechaLarga(s){const d=parse(s);return d.getDate()+' de '+MESL[d.getMonth()]+' del '+d.getFullYear()}
@@ -607,11 +611,30 @@ function bajarArchivo(blob,nombre){const a=document.createElement('a');a.href=UR
 async function armarPdf(p){try{return await p.hacer()}catch(e){console.error('pdf',e);avisoPdf('No se pudo armar el PDF. Revisa tu conexión e intenta otra vez.');return null}}
 async function bajarPdf(p){const b=await armarPdf(p);if(!b)return;bajarArchivo(b,p.nombre);avisoPdf('PDF descargado: '+p.nombre)}
 /* en teléfono se abre el menú de compartir con el PDF adjunto; en computadora WhatsApp no deja adjuntarlo solo: se descarga y se abre el chat */
-async function enviarPdf(p){const b=await armarPdf(p);if(!b)return;const f=new File([b],p.nombre,{type:'application/pdf'});
+async function enviarPdf(p){
+  if(WHATSAPP_URL&&p.esCot&&String(p.tel||'').replace(/\D/g,'').length>=10){if(p.cot)return mandarWa(p);avisoPdf('Guarda la cotización antes de mandarla por WhatsApp.');return}
+  const b=await armarPdf(p);if(!b)return;const f=new File([b],p.nombre,{type:'application/pdf'});
   if(matchMedia('(pointer:coarse)').matches&&navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f],text:p.texto});return}catch(e){if(e.name==='AbortError')return;console.error('compartir',e)}}
   bajarArchivo(b,p.nombre);const tel=String(p.tel||'').replace(/\D/g,'');
   window.open('https://wa.me/'+(tel.length>=10?(tel.length===10?'52'+tel:tel):'')+'?text='+encodeURIComponent(p.texto),'_blank','noopener');
   avisoPdf('El PDF se descargó como '+p.nombre+'. Arrástralo al chat de WhatsApp para mandarlo.')}
+const WHATSAPP_URL=CFG.WHATSAPP_URL||'';
+/* con el número de la empresa vinculado, servidor-whatsapp manda el PDF directo al cliente */
+async function pedirWa(ruta,opc={}){const tk=await auth.currentUser.getIdToken();const r=await fetch(WHATSAPP_URL+ruta,{...opc,headers:{Authorization:'Bearer '+tk,...opc.headers}});const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||'No se pudo mandar.'),{claro:true});return j}
+const waBtns=on=>{for(const k of['czWa','pSend'])$(k).disabled=!on};
+/* una venta cerrada solo la cambia el general: ahí el envío sale, pero no se anota */
+const waAnota=(id,txt)=>{const q=DB.cots[id];if(q&&(isGen()||q.estado!=='Cerrada'))put('cots',id,{waEnvio:txt,waPor:me},q.folio+' '+q.cliente,'editar')};
+async function mandarWa(p){const q=DB.cots[p.cot];
+  if(!confirm(`¿Mandar la cotización ${q.folio} a ${p.cliente} al ${p.tel} por el WhatsApp de la empresa?`+(q.waEnvio?`\n\nÚltimo envío: ${q.waEnvio}.`:'')))return;
+  waBtns(false);try{const b=await armarPdf(p);if(!b)return;avisoPdf('Mandando la cotización...');
+    const{id}=await pedirWa('/enviar?cot='+encodeURIComponent(p.cot),{method:'POST',headers:{'Content-Type':'application/pdf'},body:b});
+    const h=new Date();waAnota(p.cot,fmtD(ymd(h))+' '+String(h.getHours()).padStart(2,'0')+':'+String(h.getMinutes()).padStart(2,'0')+' al '+p.tel);
+    avisoPdf('Cotización mandada a '+p.cliente+' por WhatsApp.');vigilarWa(p,id)
+  }catch(e){console.error('whatsapp',e);avisoPdf(e.claro?e.message:'Se cortó la conexión. Antes de repetir, revisa en el celular de la empresa si la cotización salió.')}finally{waBtns(true)}}
+/* que WhatsApp la acepte no quiere decir que llegó: se pregunta tres veces y se avisa si falló */
+async function vigilarWa(p,msg){for(const s of[5,15,40]){await new Promise(r=>setTimeout(r,s*1000));if(!auth.currentUser)return;
+  try{const{estado}=await pedirWa(`/estado?cot=${encodeURIComponent(p.cot)}&msg=${encodeURIComponent(msg)}`);if(estado==='entregado')return;
+    if(estado==='fallo'){waAnota(p.cot,'no se entregó al '+p.tel);avisoPdf(`La cotización no le llegó a ${p.cliente}. Revisa que el ${p.tel} tenga WhatsApp.`);return}}catch(e){console.error('whatsapp',e)}}}
 $('pPdf').onclick=()=>bajarPdf(pdfDe);$('pSend').onclick=()=>enviarPdf(pdfDe);
 $('pX').onclick=()=>$('pdlg').close();
 $('pPrint').onclick=()=>{$('printArea').innerHTML=$('pBody').innerHTML;window.print()};

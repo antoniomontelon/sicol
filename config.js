@@ -17,3 +17,7 @@ export const ADMINS = ["hayjale64@gmail.com"];
 // Los usuarios que crea el administrador general (oficina1, tecnico1...) entran sin correo:
 // por dentro se guardan como usuario@DOMINIO. No tiene que existir; no se mandan correos ahí.
 export const DOMINIO = "sicol.equipo";
+
+// Dirección del servidor que manda las cotizaciones por WhatsApp (carpeta servidor-whatsapp).
+// Vacía = el botón trabaja como antes: abre WhatsApp y cada quien lo manda.
+export const WHATSAPP_URL = "";
