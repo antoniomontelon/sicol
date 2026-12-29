@@ -18,7 +18,7 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 
 ## Credenciales
 - Administrador general (correos en ADMINS): ve todo, incluidos totales, utilidad y gráficas de ingresos/egresos. Aprueba cuentas, da credenciales, corrige y borra.
-- Oficina (rol interno `admin`): todas las pestañas; ve y carga ingresos y egresos (lista completa) pero sin totales, utilidad ni gráficas. No corrige dinero ya guardado ni ventas cerradas, da de alta productos (con alerta al general) pero no cambia precios ya guardados, no borra.
+- Oficina (rol interno `admin`): todas las pestañas; ve y carga ingresos y egresos (lista completa) pero sin totales, utilidad ni gráficas. No corrige dinero ya guardado ni ventas cerradas, da de alta y modifica productos (alta y cambio de precio con alerta al general), no borra.
 - Stock: solo material que se compra fuera (paneles, inversores, pastillas). Entradas (compras y sobrantes) solo el general; salidas cualquiera. Cable y material del día va como gasto.
 - Técnico (rol interno `operativo`): solo Agenda (citas de 7 días atrás a 14 adelante, sin montos), Stock y "Mis gastos" (carga egresos con foto del ticket obligatoria; solo ve los suyos). No ve cotizador, ventas, CFE, bitácora de mantenimiento ni historial. El servidor no le entrega más citas que esa ventana, así que no puede bajar la lista de clientes.
 
