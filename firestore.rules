@@ -130,12 +130,15 @@ service cloud.firestore {
       allow update: if admin() && ok(id) && sinCambiar(['createdBy', 'createdAt']);
       allow delete: if general();
     }
-    // ===== Productos: oficina da de alta (con su alerta y el precio real); precios ya guardados, solo el general =====
+    // ===== Productos: oficina da de alta y modifica. Alta y cambio de precio exigen su alerta con las cifras reales =====
+    // "notas-cotizacion" no es un producto: son las notas de la cotización y solo las cambia el general.
+    function oficinaProd(id) { return admin() && id != 'notas-cotizacion' && d().precio is number && d().precio > 0; }
     match /prods/{id} {
       allow read: if aprobado();
-      allow create: if ok(id) && (general() || (admin() && creadoPorMi() && d().precio is number && d().precio > 0
+      allow create: if ok(id) && (general() || (oficinaProd(id) && creadoPorMi()
         && conAlerta(id) && alr().tipo == 'producto' && alr().precio == d().precio));
-      allow update: if general() && ok(id);
+      allow update: if ok(id) && (general() || (oficinaProd(id) && sinCambiar(['createdBy', 'createdAt'])
+        && (igual('precio') || (conAlerta(id) && alr().tipo == 'precio' && alr().de == resource.data.precio && alr().a == d().precio))));
       allow delete: if general();
     }
     // ===== Dinero =====
