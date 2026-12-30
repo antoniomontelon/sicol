@@ -25,6 +25,7 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 ## Candados antirrobo (en las reglas del servidor, no se brincan desde el navegador)
 - Todo cambio va firmado por quien está conectado, con hora real del servidor (±10 min; lo capturado sin señal puede llegar hasta 7 días después con sello srvAt) y con su renglón de historial en la misma operación.
 - Historial, alertas, fotos y registro de accesos no se pueden editar ni borrar.
+- El general tiene “Editar” y “Borrar” al lado de cada registro en todas las pestañas. Al borrar una venta se le pregunta si también se van su cita, su trámite CFE y sus pagos.
 - Borrar: solo el general. Los demás mandan una solicitud que aparece en Alertas con “Sí, borrar / No borrar”.
 - Alertas automáticas: intento bloqueado, cambio de montos en citas, cotización >10% abajo de lista, venta abajo de lo cotizado o a nombre de otro vendedor, salida de material sin cita, dinero registrado con fecha distinta a hoy, entrada fuera de horario (antes de 7:00 o después de 21:00).
 
