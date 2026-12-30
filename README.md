@@ -35,6 +35,9 @@ Misma app que la demo, pero con cuentas, datos compartidos en tiempo real e hist
 ## PDF
 - pdf.js arma la cotización y la orden como archivo con vendor/jspdf.js 4.2.1 y vendor/jspdf-autotable.js 5.0.9. En teléfono se comparte con el PDF adjunto; en computadora se descarga y se abre el chat de WhatsApp.
 
+## WhatsApp
+- Con WHATSAPP_URL en config.js, el botón "Enviar PDF por WhatsApp" manda la cotización guardada directo desde el número de la empresa y anota el envío (waEnvio). El servidor y cómo ponerlo en marcha están en servidor-whatsapp/README.md.
+
 ## Respaldo
 - Botón Respaldo (solo general): descarga datos y fotos en .json y recupera lo que falte, sin pisar lo que existe. No hay respaldo automático.
 

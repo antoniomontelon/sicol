@@ -1,0 +1,18 @@
+{
+  "name": "sicol-whatsapp",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Los secretos (TELNYX_API_KEY y NUMERO) se guardan en Cloudflare, nunca aquí: este repositorio es público.
+  "keep_vars": true,
+  "vars": {
+    "PROYECTO": "sicol-f728a",
+    "ORIGENES": "https://mysicol.com,https://www.mysicol.com",
+    "PLANTILLA": "cotizacion_sicol",
+    "IDIOMA": "es_MX",
+    "TOPE_DIARIO": "100"
+  },
+  "durable_objects": { "bindings": [{ "name": "CAJA", "class_name": "Caja" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Caja"] }]
+}
