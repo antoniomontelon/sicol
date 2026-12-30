@@ -157,7 +157,8 @@ label input:not([type=checkbox]),label select,label textarea{min-height:44px;bor
 .log .ch ins{text-decoration:none;color:var(--ok);font-weight:600}
 .log li.new{background:color-mix(in srgb,var(--hot) 8%,transparent)}
 h3.sub{font-size:16px;margin:18px 0 6px}
-#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:92vw;display:none;z-index:9}
+#toast{position:fixed;width:max-content;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:92vw;display:none;z-index:9;top:auto;right:auto;margin:0;border:0;overflow:visible;pointer-events:none}
+#toast.arr{top:14px;bottom:auto}
 /* cotizador */
 .cz{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px;align-items:start}
 .ptabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:10px 0}
@@ -400,7 +401,7 @@ dialog.zoom{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-r
       <div class="f">
         <div class="warn" id="warn" hidden></div>
         <label>Fecha<input id="f_fecha" type="date" required></label>
-        <label>Hora<input id="f_hora" type="time" required step="900"></label>
+        <label>Hora<input id="f_hora" type="time" required></label>
         <label>Tipo<select id="f_tipo"><option>Instalación</option><option>Levantamiento</option><option>Mantenimiento</option><option>Revisión</option><option>Garantía</option><option>Visita CFE</option></select></label>
         <label>Estado<select id="f_estado"><option>Pendiente</option><option>En proceso</option><option>Terminado</option><option>Cancelado</option></select></label>
         <label>Folio<input id="f_folio" placeholder="Se asigna solo"></label>
@@ -413,9 +414,9 @@ dialog.zoom{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-r
         <label class="w">Servicio a realizar<input id="f_servicio" list="dl_serv"></label>
         <label>Equipo<select id="f_equipo"><option value="">Detectar solo</option><option>Paneles solares</option><option>Clima (minisplit)</option><option>Bomba de calor</option><option>Otro</option></select></label>
         <div class="note" id="eqNote" style="align-self:center;margin:0"></div>
-        <label>Costo del proyecto ($)<input id="f_costo" type="number" min="0" inputmode="decimal"></label>
-        <label>Anticipo ($)<input id="f_anticipo" type="number" min="0" inputmode="decimal"></label>
-        <label>Finiquito ($)<input id="f_finiquito" type="number" min="0" inputmode="decimal"></label>
+        <label>Costo del proyecto ($)<input id="f_costo" type="number" min="0" step="any" inputmode="decimal"></label>
+        <label>Anticipo ($)<input id="f_anticipo" type="number" min="0" step="any" inputmode="decimal"></label>
+        <label>Finiquito ($)<input id="f_finiquito" type="number" min="0" step="any" inputmode="decimal"></label>
         <div class="mrow"><div class="money" id="money"></div><button type="button" id="bSaldo">Liquidar saldo</button></div>
         <label class="w">Notas / material a llevar<textarea id="f_notas" rows="2"></textarea></label>
         <div class="ev">
@@ -488,7 +489,7 @@ dialog.zoom{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-r
 </dialog>
 <dialog id="tdlg">
   <div class="dlg-h"><h2>Equipo</h2><button type="button" id="tX">Cerrar</button></div>
-  <div class="dlg-b"><p class="amut" id="tCount"></p><p class="amut">Solo tú das de alta y de baja. Toca <b>Dar de alta</b>, escribe el nombre y se crea su usuario y contraseña para mandárselos. <b>Técnico</b>: Agenda (7 días atrás a 14 adelante, sin montos), salidas de Stock y sus gastos con ticket. <b>Oficina</b>: todo, sin totales ni utilidad; da de alta productos y cambia precios (te llega una alerta); no borra ni corrige dinero ni entradas de stock.</p>
+  <div class="dlg-b"><p class="amut" id="tCount"></p><p class="amut">Solo tú das de alta y de baja. Toca <b>Dar de alta</b>, escribe el nombre y se crea su usuario y contraseña para mandárselos. <b>Técnico</b>: Agenda (7 días atrás a 14 adelante, sin montos), salidas de Stock y sus gastos con ticket. <b>Oficina</b>: todo, sin totales ni utilidad; da de alta productos y cambia precios (te llega una alerta); no borra ni corrige dinero ni entradas de stock.</p><p class="amut">Si alguien olvida su contraseña, dale de baja y vuelve a darlo de alta: se le crea un usuario y una contraseña nuevos. Lo que ya registró se conserva con su nombre.</p>
   <div class="scroll"><table class="stack"><thead><tr><th>Lugar</th><th>Persona</th><th></th></tr></thead><tbody id="tList"></tbody></table></div><div id="tBajas"></div></div>
 </dialog>
 
