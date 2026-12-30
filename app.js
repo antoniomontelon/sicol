@@ -23,7 +23,8 @@ const ago=t=>{const s=(Date.now()-t)/1000;if(s<60)return'hace un momento';if(s<3
 const daysBetween=(a,b)=>Math.round((parse(b)-parse(a))/86400000);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',4500)}
+/* fijo = aviso de bloqueo: no lo tapa el "Guardado" que venga enseguida */
+function toast(m,fijo){if(toast.f&&!fijo)return;if(fijo){toast.f=1;setTimeout(()=>toast.f=0,300)}const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',4500)}
 const TODAY=ymd(new Date());
 
 /* ---------- usuarios, roles, sucursales ---------- */
@@ -172,15 +173,19 @@ function loadPh(arr,cb){const need=arr.filter(e=>e.fid&&!PH[e.fid]&&!PHL[e.fid])
   Promise.all(need.map(e=>{PHL[e.fid]=1;return getDoc(doc(fs,'fotos',e.fid)).then(d=>{if(d.exists())PH[e.fid]=d.data().src}).catch(()=>{})})).then(cb)}
 async function newPhoto(file,max,meta,priv){const src=await shrink(file,max);const fid=uid();PH[fid]=src;/* no se espera a la red: sin señal queda en cola y sube antes que el registro que la usa. priv = ticket o factura */
   setDoc(doc(fs,'fotos',fid),{src,by:me,at:Date.now(),...(priv?{priv:true}:{})}).catch(e=>{console.error(e);toast('No se pudo subir la foto')});return{fid,...meta,at:Date.now(),by:me}}
-const LABELS={equipos:{cliente:'Cliente',telefono:'Teléfono',equipo:'Equipo',descripcion:'Descripción',fechaInst:'Fecha de instalación',frecuencia:'Cada (meses)',proximo:'Próximo mantenimiento',avisado:'Último aviso'},citas:{equipo:'Equipo',detalle:'Detalle',fecha:'Fecha',hora:'Hora',tipo:'Tipo',folio:'Folio',estado:'Estado',cliente:'Cliente',telefono:'Teléfono',tecnicos:'Técnicos',domicilio:'Domicilio',servicio:'Servicio',costo:'Costo',anticipo:'Anticipo',finiquito:'Finiquito',notas:'Notas'},
+const LABELS={equipos:{cliente:'Cliente',telefono:'Teléfono',domicilio:'Domicilio',equipo:'Equipo',descripcion:'Descripción',fechaInst:'Fecha de instalación',frecuencia:'Cada (meses)',proximo:'Próximo mantenimiento',avisado:'Último aviso'},citas:{equipo:'Equipo',detalle:'Detalle',fecha:'Fecha',hora:'Hora',tipo:'Tipo',folio:'Folio',estado:'Estado',cliente:'Cliente',telefono:'Teléfono',tecnicos:'Técnicos',domicilio:'Domicilio',servicio:'Servicio',costo:'Costo',anticipo:'Anticipo',finiquito:'Finiquito',notas:'Notas'},
   movs:{tipo:'Tipo',fecha:'Fecha',concepto:'Concepto',cliente:'Cliente',proveedor:'Proveedor',monto:'Monto',metodo:'Método de pago',finiquitado:'Finiquitado'},
   prods:{cat:'Categoría',nombre:'Nombre',precio:'Precio',unidad:'Unidad',mult:'Multiplicador'},
-  stock:{prod:'Producto',tipo:'Tipo',cant:'Cantidad',fecha:'Fecha',persona:'Persona',notas:'Notas'},
+  stock:{prod:'Producto',tipo:'Tipo',cant:'Cantidad',fecha:'Fecha',persona:'Persona',folio:'Folio de la cita',notas:'Notas'},
   cfe:{cliente:'Cliente',ubic:'Ubicación',proyecto:'Proyecto',inst:'Instalación',fechaInst:'Fecha de instalación',pend:'Pendiente por hacer',etapa:'Etapa del trámite',estatus:'Estatus',fechaEnc:'Fecha de encendido'},
-  cots:{cliente:'Cliente',total:'Total',estado:'Estado',vendedor:'Vendedor'}};
+  cots:{cliente:'Cliente',telefono:'Teléfono',direccion:'Dirección',paneles:'Paneles',total:'Total',estado:'Estado',vendedor:'Vendedor'}};
 const MODN={hist:'hist',citas:'agenda',movs:'finanzas',prods:'productos',stock:'stock',cfe:'cfe',cots:'cotizador',equipos:'mantenimiento'};
 const show=(k,v)=>v===true?'Sí':v===false?'No':k==='vendedor'?nm(v):k==='prod'?(DB.prods[v]?.nombre||v):/^(costo|anticipo|finiquito|monto|precio|total)$/.test(k)&&v!==''?money(v):/^fecha/.test(k)&&v?fmtD(v):String(v??'');
 function diff(col,a,b){const out=[];for(const[k,l]of Object.entries(LABELS[col]||{})){const x=a?.[k]??'',y=b[k]??'';if(String(x)!==String(y))out.push({campo:l,antes:x===''?'':show(k,x),despues:show(k,y)})}return out}
+/* lo que cambia pero no es un campo de texto (conceptos, servicios…): también cuenta como cambio y se guarda */
+const OTR={items:'Conceptos',servicios:'Servicios realizados'};
+const fijar=v=>Array.isArray(v)?v.map(fijar):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,fijar(v[k])])):v??'';
+const igualV=(k,a,b)=>{const n=v=>{v=fijar(clean(v??''));if(k==='items'&&Array.isArray(v))v.sort((x,y)=>String(x.id).localeCompare(String(y.id)));return JSON.stringify(v)};return n(a)===n(b)};
 function put(col,id,data,label,accion){
   const prev=id?DB[col][id]:null;const now=Date.now();const rid=id||uid();
   const rec={...(prev||{}),...data,updatedBy:me,updatedAt:now};if(col==='citas'&&rec.fecha)rec.fms=fms(rec.fecha);
@@ -188,8 +193,10 @@ function put(col,id,data,label,accion){
   if(col==='citas'&&V2&&isAdmin()&&!mOk){toast('Todavía se están cargando los datos. Intenta en unos segundos.');return prev?rid:null}
   const cambios=prev?diff(col,prev,rec):[];
   if(prev)for(const[k,l]of[['ev','Evidencias previas'],['fotos','Fotos de la visita']]){const a=(prev[k]||[]).length,b=(rec[k]||[]).length;if(a!==b)cambios.push({campo:l,antes:a+' fotos',despues:b+' fotos'})}
+  if(prev)for(const k of Object.keys(data))if(k!=='ev'&&k!=='fotos'&&!(k in(LABELS[col]||{}))&&!igualV(k,prev[k],rec[k])){
+    const n=v=>Array.isArray(v)?String(v.length):'';const a=n(prev[k]),b=n(rec[k]);cambios.push({campo:OTR[k]||'Otros datos',antes:a===b?'':a,despues:a===b?'actualizado':b})}
   if(prev&&!cambios.length){return rid}
-  const lk=lock(col,prev,rec);if(lk){toast(lk);alerta('bloqueado',`${nm(me)} intentó ${prev?'modificar':'crear'} "${label||''}" en ${MODN[col]} y el sistema lo bloqueó.`+(cambios.length?' Quería cambiar: '+cambios.map(c=>c.campo+' de '+c.antes+' a '+c.despues).join('; ')+'.':''),rid,col);return prev?rid:null}
+  const lk=lock(col,prev,rec);if(lk){toast(lk,true);alerta('bloqueado',`${nm(me)} intentó ${prev?'modificar':'crear'} "${label||''}" en ${MODN[col]} y el sistema lo bloqueó.`+(cambios.length?' Quería cambiar: '+cambios.map(c=>c.campo+' de '+c.antes+' a '+c.despues).join('; ')+'.':''),rid,col);return prev?rid:null}
   /* bajar una cotización, cambiar de vendedor o mover montos ya puestos solo se puede con su alerta: el servidor la exige */
   let alr=null;
   if(prev&&!isGen()&&col==='citas'){const cm=cambios.filter(c=>/^(Costo|Anticipo|Finiquito)$/.test(c.campo)&&c.antes);
@@ -399,14 +406,14 @@ function openMov(id,tipo,pre){const m=id?DB.movs[id]:{tipo,fecha:TODAY,metodo:'E
     tipo==='ingreso'?{k:'cliente',l:'Cliente',w:1,list:'dl_cli',req:1}:{k:'proveedor',l:'Proveedor',w:1,req:1},
     {k:'concepto',l:'Concepto',w:1},{k:'monto',l:'Monto ($)',t:'number',req:1}];
   if(tipo==='ingreso')fs.push({k:'finiquitado',l:'Finiquitado (ya pagó todo)',t:'check'});
-  if(tipo==='egreso')fs.push({k:'_ev',t:'html',h:`<div class="ev"><h3>Evidencia de la factura</h3><div class="upl"><label class="btn">Subir foto de la factura<input type="file" id="mvFile" accept="image/*" multiple></label></div><div class="evg" id="mvG"></div></div>`});
+  if(tipo==='egreso')fs.push({k:'_ev',t:'html',h:`<div class="ev"><h3>Evidencia de la factura</h3>${id&&!isGen()?'<p class="note" style="margin:0">La foto se sube al registrar el egreso. Después solo la agrega el administrador general.</p>':'<div class="upl"><label class="btn">Subir foto de la factura<input type="file" id="mvFile" accept="image/*" multiple></label></div>'}<div class="evg" id="mvG"></div></div>`});
   fs.push({k:'_cli',t:'html',h:`<datalist id="dl_cli">${[...new Set(Object.values(DB.cots).map(q=>q.cliente))].map(c=>`<option value="${esc(c)}">`).join('')}</datalist>`});
   openForm((id?'Editar ':isTec()?'Cargar gasto':'Nuevo ')+(isTec()&&!id?'':tipo),fs,m,o=>{if(!o.monto||o.monto<0){toast('Escribe el monto');return false}
     if(!id&&isTec()&&tipo==='egreso'&&!movEv.length){toast('Sube la foto del ticket para poder guardar el gasto');return false}
     if(id&&!isGen()){const ch=['monto','fecha','metodo','concepto','cliente','proveedor','finiquitado'].filter(k=>String(o[k]??'')!==String(m[k]??''));if(!ch.length)return;toast('Un movimiento ya guardado solo lo corrige el administrador general. Se le avisó para que lo revise.');alerta('bloqueado',`${nm(me)} quiso corregir un ${tipo} de ${money(m.monto)} (${m.cliente||m.proveedor||''}): `+ch.map(k=>k+' '+(m[k]??'')+' → '+(o[k]??'')).join(', ')+'.',id,'movs');return false}
     let rara=false;if(!isGen()&&(o.fecha<ymd(new Date(Date.now()-3*864e5))||o.fecha>ymd(new Date(Date.now()+864e5))))rara=true;o.tipo=tipo;if(m.ref)o.ref=m.ref;if(tipo==='egreso')o.ev=movEv;const nid=put('movs',id,o,(o.cliente||o.proveedor)+' '+money(o.monto));if(rara)alerta('fecha',`${nm(me)} registró un ${tipo} de ${money(o.monto)} con fecha ${fmtD(o.fecha)}, distinta a hoy.`,nid,'movs');toast('Guardado')},id?()=>del('movs',id,(m.cliente||m.proveedor)+' '+money(m.monto)):null);
-  if(tipo==='egreso'){const draw=()=>{loadPh(movEv,()=>$('gdlg').open&&draw());$('mvG').innerHTML=movEv.map((e,i)=>`<figure><img src="${esc(phSrc(e))}" alt="Factura"><button type="button" data-rm="${i}">Quitar</button></figure>`).join('')};draw();
-    $('mvFile').onchange=async e=>{for(const f of[...e.target.files]){try{movEv.push(await newPhoto(f,1100,{t:'Factura'},true))}catch{}}e.target.value='';draw()};
+  if(tipo==='egreso'){const draw=()=>{loadPh(movEv,()=>$('gdlg').open&&draw());$('mvG').innerHTML=movEv.map((e,i)=>`<figure><img src="${esc(phSrc(e))}" alt="Factura">${id&&!isGen()?'':`<button type="button" data-rm="${i}">Quitar</button>`}</figure>`).join('')};draw();
+    if($('mvFile'))$('mvFile').onchange=async e=>{for(const f of[...e.target.files]){try{movEv.push(await newPhoto(f,1100,{t:'Factura'},true))}catch{}}e.target.value='';draw()};
     $('mvG').onclick=e=>{const b=e.target.closest('[data-rm]');if(b){movEv.splice(+b.dataset.rm,1);draw()}}}
 }
 $('bIng').onclick=()=>openMov(null,'ingreso');$('bEgr').onclick=()=>openMov(null,'egreso');
@@ -435,6 +442,7 @@ function rCz(){
     <div><input type="number" min="0" inputmode="numeric" data-q="${esc(p.id)}" value="${esc(q)}" aria-label="Cantidad">${a!=null&&cz.qty[p.id]==null&&n?'<div class="auto">automático</div>':''}</div><div class="n">${money2((+q||0)*pr(p))}</div></div>`}).join('')+`<div style="padding:12px 0"><button type="button" class="pri" id="czAdd">+ Agregar otro concepto</button></div>`;
   czSum();
 }
+$('czN').addEventListener('input',rCz);$('czGen').addEventListener('change',rCz);$('czVen').addEventListener('change',()=>{cz.ven=$('czVen').value});
 function czSum(){const ls=czLines(),t=ls.reduce((s,l)=>s+l.precio*l.cant,0);
   $('czSum').innerHTML=(ls.map(l=>`<div class="hbar" style="grid-template-columns:1fr auto"><span style="font-size:13px">${esc(l.cant)} × ${esc(l.nombre.slice(0,48))}${l.nombre.length>48?'…':''}</span><b>${money2(l.precio*l.cant)}</b></div>`).join('')||'<p class="note">Agrega cantidades en las pestañas.</p>')+`<div class="kpi" style="margin-top:10px"><span>Total</span><b>${money2(t)}</b></div>`;
   $('czWa').hidden=!ls.length;if(ls.length)cargarPdf().catch(()=>{});
@@ -485,10 +493,12 @@ const ESTC={Enviada:'p-blue',Cerrada:'p-ok',Perdida:'p-red'};
 function rCzList(){const rows=Object.entries(DB.cots).map(([id,q])=>({...q,id})).filter(sucOk).sort((a,b)=>b.fecha.localeCompare(a.fecha));
   $('lTab').innerHTML='<thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th class="n">Total</th><th>Estado</th><th></th></tr></thead><tbody>'+rows.map(q=>`<tr><td>${esc(q.folio)}</td><td>${fmtS(q.fecha)}</td><td>${esc(q.cliente)}</td><td>${esc(nm(q.vendedor))}</td><td class="n">${money(q.total)}</td><td><select data-st="${esc(q.id)}" aria-label="Estado" style="min-height:36px;border:1px solid var(--line);border-radius:8px;background:var(--bg)">${['Enviada','Cerrada','Perdida'].map(s=>`<option${s===q.estado?' selected':''}>${s}</option>`).join('')}</select></td><td><button type="button" class="sm" data-open="${esc(q.id)}">Abrir</button> <button type="button" class="sm" data-pv="${esc(q.id)}">Ver</button></td></tr>`).join('')+'</tbody>'}
 $('bCzList').onclick=()=>{rCzList();$('ldlg').showModal()};$('lX').onclick=()=>$('ldlg').close();
-$('lTab').addEventListener('change',e=>{const s=e.target.closest('[data-st]');if(!s)return;const q=DB.cots[s.dataset.st];if(s.value==='Cerrada'&&q.estado!=='Cerrada'){s.value=q.estado;$('ldlg').close();openVenta(s.dataset.st);return}put('cots',s.dataset.st,{estado:s.value,cerradaEn:s.value==='Cerrada'?(q.cerradaEn||TODAY):''},q.folio+' '+q.cliente,s.value==='Perdida'?'perder':'editar');toast('Estado cambiado')});
+$('lTab').addEventListener('change',e=>{const s=e.target.closest('[data-st]');if(!s)return;const q=DB.cots[s.dataset.st];if(s.value==='Cerrada'&&q.estado!=='Cerrada'){s.value=q.estado;$('ldlg').close();openVenta(s.dataset.st);return}put('cots',s.dataset.st,{estado:s.value,cerradaEn:s.value==='Cerrada'?(q.cerradaEn||TODAY):''},q.folio+' '+q.cliente,s.value==='Perdida'?'perder':'editar');rCzList();toast('Estado cambiado')});
 $('lTab').addEventListener('click',e=>{const o=e.target.closest('[data-open]'),p=e.target.closest('[data-pv]');
   if(p)verCot(DB.cots[p.dataset.pv]);
-  if(o){const q=DB.cots[o.dataset.open];cz={id:o.dataset.open,qty:{},price:{},extra:[],ven:q.vendedor};for(const i of q.items){const p=DB.prods[i.id];if(p){if(i.precio!==p.precio)cz.price[i.id]=i.precio}else cz.extra.push({id:i.id,cat:i.cat||'Adicionales',nombre:i.nombre,precio:i.precio});cz.qty[i.id]=i.cant}for(const p of prods())if(!(p.id in cz.qty))cz.qty[p.id]=0;
+  if(o){const q=DB.cots[o.dataset.open];cz={id:o.dataset.open,qty:{},price:{},extra:[],ven:q.vendedor};for(const i of q.items){const p=DB.prods[i.id];if(p){if(i.precio!==p.precio)cz.price[i.id]=i.precio}else cz.extra.push({id:i.id,cat:i.cat||'Adicionales',nombre:i.nombre,precio:i.precio});cz.qty[i.id]=i.cant}
+    /* lo que va por panel o por kit sigue automático si no se había cambiado a mano */
+    for(const p of prods()){const c=cz.qty[p.id]??0;if(autoQty(p,q.paneles||0)===c)delete cz.qty[p.id];else cz.qty[p.id]=c}
     $('czGen').checked=!!q.general;$('czNom').value=q.general?'':q.cliente;$('czTel').value=q.telefono||'';$('czDir').value=q.direccion||'';$('czN').value=q.paneles||'';$('ldlg').close();rCz();$('czInfo').textContent='Editando '+q.folio}});
 function fechaLarga(s){const d=parse(s);return d.getDate()+' de '+MESL[d.getMonth()]+' del '+d.getFullYear()}
 function letras(n){n=Math.floor(n);if(n===0)return'CERO';
